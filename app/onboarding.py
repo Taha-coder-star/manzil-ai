@@ -7,7 +7,7 @@ import re
 from contextlib import contextmanager
 from datetime import datetime
 from html import escape
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import psycopg
@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app import onboarding_auth as auth
 from app import onboarding_questionnaire as questions
+from app import onboarding_review as review
 from app import onboarding_store as store
 from app import onboarding_uploads as uploads
 
@@ -141,6 +142,18 @@ class QuestionnaireDraft(Draft):
     verified_email: str
     completed_steps: list[int]
     sections: list[dict]
+    review: dict | None = None
+
+
+class ExpectedRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    expected_revision: int = Field(ge=0, lt=2**31 - 1)
+
+
+class ReviewAction(ExpectedRevision):
+    action: Literal["claim", "note", "return", "approve"]
+    note: str | None = Field(default=None, max_length=2000)
+    section: int | None = Field(default=None, ge=1, le=questions.LAST_STEP)
 
 
 def config():
@@ -186,6 +199,32 @@ def member_connection(request, settings):
         if not store.authorize_session(conn, token, settings.pool_id):
             raise HTTPException(401, "Sign in to access your draft")
         yield conn
+
+
+@contextmanager
+def reviewer_connection(request, settings):
+    if not settings.reviewer_emails:
+        raise HTTPException(404, "The review queue is unavailable.")
+    token = request.cookies.get(cookie_name(settings, "review"))
+    if store.hash_token(token) is None:
+        raise HTTPException(401, "Sign in to access the Manzil review queue.")
+    with store.connection(settings.database_url) as conn:
+        email = review.reviewer_for_session(conn, token, settings)
+        if email is None:
+            raise HTTPException(401, "Sign in to access the Manzil review queue.")
+        yield conn, email
+
+
+def lock_draft(conn, draft_id):
+    draft = review.lock_draft(conn, draft_id)
+    if draft is None:
+        raise HTTPException(404, "Draft not found")
+    return draft
+
+
+def require_editable(draft, section):
+    if not review.editable(draft, section):
+        raise HTTPException(409, "This section is locked for review. Open the latest draft for its status.")
 
 
 def page(title, body, *, status=200):
@@ -266,7 +305,18 @@ def invite_start(invite: InvitationRequest, request: Request, settings: SetupSet
 
 @router.get("/sign-in", include_in_schema=False)
 def sign_in(settings: SetupSettings):
-    url, cookie = auth.begin_login(settings)
+    return sign_in_redirect(settings)
+
+
+@router.get("/review/sign-in", include_in_schema=False)
+def reviewer_sign_in(settings: SetupSettings):
+    if not settings.reviewer_emails:
+        raise HTTPException(404, "The review queue is unavailable.")
+    return sign_in_redirect(settings, reviewer=True)
+
+
+def sign_in_redirect(settings, *, reviewer=False):
+    url, cookie = auth.begin_login(settings, reviewer=reviewer)
     response = RedirectResponse(url, status_code=303)
     set_cookie(response, settings, "flow", cookie, auth.FLOW_SECONDS)
     return response
@@ -276,38 +326,48 @@ def sign_in(settings: SetupSettings):
 def callback(request: Request, settings: SetupSettings):
     flow_cookie = request.cookies.get(cookie_name(settings, "flow"))
     params = request.query_params
+    is_reviewer = False
     try:
         flow = auth.read_flow(settings, flow_cookie, params.get("state"))
+        is_reviewer = flow.get("reviewer", False)
         code = params.get("code")
         if not code or len(code) > 2048 or params.get("error"):
             raise auth.AuthenticationRejected
         principal, email = auth.verified_identity(settings, code, flow["verifier"])
+        if is_reviewer and email not in settings.reviewer_emails:
+            return callback_error(settings, "This email does not have access to the Manzil review queue.", 403,
+                                  reviewer=True)
         session = store.create_token()
+        purpose = "review" if is_reviewer else "session"
+        previous = request.cookies.get(cookie_name(settings, purpose))
         with store.connection(settings.database_url) as conn:
-            store.start_session(conn, principal, session, invite_hash=flow["invite"], email=email)
-            # Rotate the browser's session on every successful sign-in.
-            store.end_session(conn, request.cookies.get(cookie_name(settings, "session")))
+            if is_reviewer:
+                review.start_session(conn, principal, email, session)
+                review.end_session(conn, previous)
+            else:
+                store.start_session(conn, principal, session, invite_hash=flow["invite"], email=email)
+                store.end_session(conn, previous)
     except auth.AuthenticationRejected:
-        return callback_error(settings, "Sign-in could not be completed. Start again.", 401)
+        return callback_error(settings, "Sign-in could not be completed. Start again.", 401, reviewer=is_reviewer)
     except auth.EmailVerificationRequired:
-        return callback_error(settings, "Sign in with your verified invitation email.", 403)
+        return callback_error(settings, "Sign in with your verified email address.", 403, reviewer=is_reviewer)
     except auth.ProviderUnavailable:
-        return callback_error(settings, "Sign-in is temporarily unavailable. Try again.", 503)
+        return callback_error(settings, "Sign-in is temporarily unavailable. Try again.", 503, reviewer=is_reviewer)
     except store.InvitationUnavailable:
         return callback_error(settings, "This invitation is unavailable. Contact Manzil for a new link.", 410)
     except (store.InvitationEmailMismatch, store.MembershipRequired):
         return callback_error(settings, "Open your invitation and use the email address it was sent to.", 403)
     except store.CoordinatorAlreadyAssigned:
         return callback_error(settings, "This sign-in already has a setup draft. Contact Manzil for help.", 409)
-    response = RedirectResponse(settings.landing_path, status_code=303)
+    response = RedirectResponse(review.PATH if is_reviewer else settings.landing_path, status_code=303)
     clear_cookie(response, settings, "flow")
-    set_cookie(response, settings, "session", session, store.SESSION_SECONDS)
+    set_cookie(response, settings, purpose, session, store.SESSION_SECONDS)
     return response
 
 
-def callback_error(settings, message, status):
-    response = page("Client sign in", f'<p>{message}</p><p><a href="{PATH}">Return to setup</a></p>',
-                    status=status)
+def callback_error(settings, message, status, *, reviewer=False):
+    title, destination = ("Manzil team sign in", review.PATH) if reviewer else ("Client sign in", PATH)
+    response = page(title, f'<p>{message}</p><p><a href="{destination}">Return to sign in</a></p>', status=status)
     clear_cookie(response, settings, "flow")
     return response
 
@@ -322,6 +382,19 @@ def sign_out(request: Request, settings: SetupSettings):
     response = RedirectResponse(settings.landing_path, status_code=303)
     clear_cookie(response, settings, "flow")
     clear_cookie(response, settings, "session")
+    return response
+
+
+@router.post("/review/sign-out", include_in_schema=False)
+def reviewer_sign_out(request: Request, settings: SetupSettings):
+    require_origin(request, settings)
+    token = request.cookies.get(cookie_name(settings, "review"))
+    if store.hash_token(token) is not None:
+        with store.connection(settings.database_url) as conn:
+            review.end_session(conn, token)
+    response = RedirectResponse(review.PATH, status_code=303)
+    clear_cookie(response, settings, "flow")
+    clear_cookie(response, settings, "review")
     return response
 
 
@@ -348,27 +421,29 @@ def update_progress(draft_id: UUID, progress: ProgressRequest, request: Request,
                     settings: SetupSettings):
     require_origin(request, settings)
     with member_connection(request, settings) as conn:
+        row = lock_draft(conn, draft_id)
+        require_editable(row, progress.current_step)
         draft = store.save_progress(conn, draft_id, progress.current_step, progress.expected_revision)
         if draft is not None:
             return draft
-        if store.get_draft(conn, draft_id) is None:
-            raise HTTPException(404, "Draft not found")
         raise HTTPException(409, "Draft progress changed. Reload your draft and try again.")
 
 
-def questionnaire_for_member(conn):
+def questionnaire_for_member(conn, settings):
     draft = store.get_questionnaire(conn)
     if draft is None:
         raise HTTPException(404, "Draft not found")
     draft["completed_steps"] = questions.completed_steps(draft["questionnaire"], draft["verified_email"])
     draft["sections"] = questions.SECTIONS
+    if settings.reviewer_emails or draft["review_status"] != "draft":
+        draft["review"] = review.state(conn, draft, enabled=bool(settings.reviewer_emails))
     return draft
 
 
 @router.get("/api/questionnaire", response_model=QuestionnaireDraft)
 def read_questionnaire(request: Request, settings: SetupSettings):
     with member_connection(request, settings) as conn:
-        return questionnaire_for_member(conn)
+        return questionnaire_for_member(conn, settings)
 
 
 @router.put("/api/drafts/{draft_id}/questionnaire/{step}", response_model=QuestionnaireDraft)
@@ -376,18 +451,94 @@ def save_section(draft_id: UUID, step: Annotated[int, Path(ge=1, le=questions.LA
                  progress: SectionSave, request: Request, settings: SetupSettings):
     require_origin(request, settings)
     with member_connection(request, settings) as conn:
-        draft = questionnaire_for_member(conn)
-        if draft["id"] != draft_id:
-            raise HTTPException(404, "Draft not found")
+        row = lock_draft(conn, draft_id)
+        require_editable(row, step)
+        draft = questionnaire_for_member(conn, settings)
         answers, errors = questions.validate(step, progress.answers, draft["verified_email"],
                                               complete=progress.advance)
         if errors:
             raise HTTPException(422, {"message": "Check the answers marked below.", "fields": errors})
         current_step = min(step + int(progress.advance), questions.LAST_STEP)
+        if row["reopened_section"] is not None:
+            current_step = step
         if store.save_questionnaire(conn, draft_id, step, answers, progress.expected_revision,
                                     current_step) is None:
             raise HTTPException(409, "Draft progress changed. Reload your draft and try again.")
-        return questionnaire_for_member(conn)
+        return questionnaire_for_member(conn, settings)
+
+
+@router.post("/api/drafts/{draft_id}/submit", response_model=QuestionnaireDraft)
+def submit_for_review(draft_id: UUID, submission: ExpectedRevision, request: Request, settings: SetupSettings):
+    require_origin(request, settings)
+    with member_connection(request, settings) as conn:
+        row = lock_draft(conn, draft_id)
+        if review.submission_exists(conn, draft_id, submission.expected_revision):
+            return questionnaire_for_member(conn, settings)
+        if not settings.reviewer_emails:
+            raise HTTPException(503, "Manzil review is temporarily unavailable.")
+        if row["review_status"] not in {"draft", "changes_requested"} or row["revision"] != submission.expected_revision:
+            raise HTTPException(409, "The draft has changed. Reload its current status before submitting.")
+        draft = questionnaire_for_member(conn, settings)
+        if len(draft["completed_steps"]) != questions.LAST_STEP:
+            raise HTTPException(422, "Complete all questionnaire sections before submitting.")
+        if not review.submit(conn, row, draft):
+            raise HTTPException(409, "The draft has changed. Reload its current status before submitting.")
+        return questionnaire_for_member(conn, settings)
+
+
+@router.get("/api/review/queue")
+def review_queue(request: Request, settings: SetupSettings):
+    with reviewer_connection(request, settings) as (conn, email):
+        return {"reviewer": email, "items": review.queue(conn)}
+
+
+def review_detail(conn, row):
+    submitted = review.latest_submission(conn, row["id"])
+    if submitted is None:
+        raise HTTPException(404, "Submission not found")
+    snapshot = submitted["snapshot"]
+    return {
+        "id": row["id"], "revision": row["revision"], "agency_name": snapshot["agency_name"],
+        "owner": snapshot["owner"], "submitted_at": submitted["occurred_at"],
+        "questionnaire": snapshot["questionnaire"], "sections": questions.SECTIONS,
+        "files": [{name: file[name] for name in ("id", "kind", "filename", "size_bytes", "property_reference")}
+                  for file in snapshot["files"]],
+        "review": review.state(conn, row, enabled=True, staff=True),
+    }
+
+
+@router.get("/api/review/queue/{draft_id}")
+def read_review(draft_id: UUID, request: Request, settings: SetupSettings):
+    with reviewer_connection(request, settings) as (conn, _):
+        return review_detail(conn, lock_draft(conn, draft_id))
+
+
+@router.post("/api/review/queue/{draft_id}")
+def decide_review(draft_id: UUID, decision: ReviewAction, request: Request, settings: SetupSettings):
+    require_origin(request, settings)
+    with reviewer_connection(request, settings) as (conn, email):
+        row = lock_draft(conn, draft_id)
+        action, note, section = decision.action, decision.note or None, decision.section
+        status = row["review_status"]
+        if ((action == "return") != (section is not None) or (action in {"note", "return"} and not note)
+                or (action == "claim" and note) or (note and "\x00" in note)):
+            raise HTTPException(422, "Check the section and the review note.")
+        if row["revision"] != decision.expected_revision:
+            raise HTTPException(409, "This submission changed. Reload it before taking action.")
+        if status not in {"submitted", "changes_requested"} or (
+                status == "changes_requested" and action in {"approve", "return"}):
+            raise HTTPException(409, "This action is unavailable for the current review status.")
+        if action == "claim" and row["reviewer_email"] == email:
+            return review_detail(conn, row)
+        if action != "claim" and row["reviewer_email"] not in {None, email}:
+            raise HTTPException(409, "Assign the review to yourself before taking action.")
+        event, next_status = {
+            "claim": ("claimed", status), "note": ("note", status),
+            "return": ("returned", "changes_requested"), "approve": ("approved", "approved"),
+        }[action]
+        if not review.record(conn, row, event, email, status=next_status, note=note, section=section, reviewer=email):
+            raise HTTPException(409, "This submission changed. Reload it before taking action.")
+        return review_detail(conn, lock_draft(conn, draft_id))
 
 
 def upload_storage_settings():
@@ -410,8 +561,7 @@ def grant_upload(draft_id: UUID, upload_id: UUID, upload: uploads.UploadRequest,
                  request: Request, settings: SetupSettings):
     require_origin(request, settings)
     with member_connection(request, settings) as conn:
-        if store.get_draft(conn, draft_id) is None:
-            raise HTTPException(404, "Draft not found")
+        require_editable(lock_draft(conn, draft_id), 4)
         storage_settings = upload_storage_settings()
         try:
             media_type = uploads.validate_request(upload)
@@ -433,6 +583,8 @@ def complete_upload(draft_id: UUID, upload_id: UUID, attempt_id: UUID,
     require_origin(request, settings)
     with member_connection(request, settings) as conn:
         row = uploads.read_file(conn, draft_id, upload_id)
+        if row and row["status"] == "pending":
+            require_editable(lock_draft(conn, draft_id), 4)
     if row is None:
         raise HTTPException(404, "File not found")
     if row["attempt_id"] != attempt_id:
@@ -456,6 +608,7 @@ def complete_upload(draft_id: UUID, upload_id: UUID, attempt_id: UUID,
         raise HTTPException(503, "Could not verify the file. Try again.") from None
 
     with member_connection(request, settings) as conn:
+        require_editable(lock_draft(conn, draft_id), 4)
         stored = uploads.finish_file(conn, row, version=version, error=error)
         if stored is None:
             stored = uploads.read_file(conn, draft_id, upload_id)

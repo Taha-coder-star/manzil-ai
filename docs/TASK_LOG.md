@@ -1,3 +1,9 @@
+2026-11-21 CLIENT SETUP CHUNK 5
+Added idempotent submissions with saved answers and verified file versions,
+reviewer access and assignment, notes, section return, resubmission and review
+approval. The reviewer and coordinator views use the same recorded status.
+Focused verification covered the review round trip and pre-existing draft flows.
+
 2026-11-20 CLIENT SETUP CHUNK 4
 Added private S3 grants and file verification for the inventory section. Upload
 attempts and staged files are tenant-scoped. Files stay in the staging bucket

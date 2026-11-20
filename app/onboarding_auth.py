@@ -68,6 +68,7 @@ class Settings:
     cookie_key: bytes = field(repr=False)
     database_url: str = field(repr=False)
     questionnaire_enabled: bool = False
+    reviewer_emails: frozenset[str] = frozenset()
 
     @property
     def callback_url(self):
@@ -98,8 +99,11 @@ def settings():
         or not client_secret or len(cookie_key) < 32 or not database_url
     ):
         raise SetupConfigurationError
+    reviewer_emails = frozenset()
+    if os.getenv("ONBOARDING_REVIEW_ENABLED") == "true":
+        reviewer_emails = frozenset(filter(None, map(normalize_email, os.getenv("ONBOARDING_REVIEWER_EMAILS", "").split(","))))
     return Settings(portal_origin, cognito_origin, pool_id, client_id, client_secret,
-                    cookie_key, database_url, os.getenv("ONBOARDING_QUESTIONNAIRE_ENABLED") == "true")
+                    cookie_key, database_url, os.getenv("ONBOARDING_QUESTIONNAIRE_ENABLED") == "true", reviewer_emails)
 
 
 def _base64url(raw):
@@ -110,10 +114,10 @@ def _signature(key, value):
     return _base64url(hmac.digest(key, value.encode("ascii"), hashlib.sha256))
 
 
-def begin_login(config, invite_hash=None):
+def begin_login(config, invite_hash=None, *, reviewer=False):
     state, verifier = create_token(), create_token()
     payload = _base64url(json.dumps({
-        "state": state, "verifier": verifier, "invite": invite_hash,
+        "state": state, "verifier": verifier, "invite": invite_hash, "reviewer": reviewer,
         "expires_at": int(time.time()) + FLOW_SECONDS,
     }).encode())
     cookie = f"{payload}.{_signature(config.cookie_key, payload)}"

@@ -1,3 +1,10 @@
+2026-11-21 CLIENT SETUP CHUNK 5 SUBMISSION AND REVIEW
+Migration 024 adds review status, reviewer sessions and append-only history. The
+client can submit or resubmit questionnaire answers with verified file versions.
+The Manzil review queue uses allowlisted Cognito emails and can return one
+section or approve the review. Configure access and recovery with
+docs/CLIENT_SETUP.md. Live staging, full testing and publication are deferred.
+
 2026-11-20 CLIENT SETUP CHUNK 4 PRIVATE UPLOADS
 Migration 023 adds tenant-scoped attachment staging and records the verified S3
 object version. The React inventory section can upload and retry files and

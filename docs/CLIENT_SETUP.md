@@ -7,7 +7,7 @@ The setup records live in `onboarding_draft`, `onboarding_invitation`, `onboardi
 ## Configure staging
 
 1. Use a separate staging database and deploy [`deploy/onboarding-cognito.yml`](../deploy/onboarding-cognito.yml) in the approved AWS account. Set the staging browser origin, Cognito domain prefix, `SesIdentityArn`, and `SesFromAddress`. Use a verified SES identity in a supported region and an address it covers. SES sandbox delivery is limited to verified recipients. The pool uses Essentials, managed login version 2, email OTP, and administrator-created users. [Cognito passwordless authentication](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-authentication-flow-methods.html) · [Cognito SES configuration](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-email.html)
-2. Apply migrations through `022_onboarding_questionnaire.sql` with the existing migration-owner procedure. Run FastAPI as `manzil_app`. The staging stack requires migrations `018` through `021` from the same backend release line before `022`.
+2. Apply migrations with the existing migration-owner procedure before starting the matching FastAPI build. Run FastAPI as `manzil_app`. The backend release line for Chunk 5 requires migrations through `024_onboarding_review.sql`.
 3. Set `ONBOARDING_ORIGIN` to the public HTTPS FastAPI origin. Set `ONBOARDING_COGNITO_ORIGIN`, `ONBOARDING_COGNITO_POOL_ID`, and `ONBOARDING_COGNITO_CLIENT_ID` from the stack outputs. Put the app client secret into `ONBOARDING_COGNITO_CLIENT_SECRET` in the web service's protected configuration. Generate an independent random secret for `ONBOARDING_COOKIE_SECRET` using at least 32 bytes of randomness. Enable `ONBOARDING_ENABLED=true` on the web service after migrations and settings are in place. Preserve redaction of query strings on `/client-setup/callback` if enabling access logs at a proxy.
 4. In the Cognito staging pool, create each test profile by email without a password. Leave the email unverified. Cognito marks it verified after a successful email OTP. Create an invitation for the same address and give the link to that coordinator through the agreed private channel.
 
@@ -49,7 +49,23 @@ The portal accepts inventory as XLSX or CSV up to 10 MB, property photos as JPG,
 
 A grant lasts five minutes and binds one object key, type, size, and SHA-256 digest. If a transfer fails, retry from the inventory section or reselect the same file after reopening the draft. If the transfer succeeded but verification failed temporarily, use **Check upload**. Files with format errors can be replaced with a new upload. To pause new uploads, unset `ONBOARDING_UPLOAD_BUCKET` and restart the web service. Keep the database records and bucket versions available for recovery. Any cleanup must preserve the exact object versions recorded for staged files.
 
+## Submission and review
+
+After deploying the API and website, create the Manzil reviewers' email accounts in the same Cognito user pool using the managed sign-in setup above. Set `ONBOARDING_REVIEW_ENABLED=true` and `ONBOARDING_REVIEWER_EMAILS` to their comma-separated verified email addresses. Give the team the direct `/onboarding-review` link. Reviewer sign-in uses its own portal session. Removing an address from the configuration and restarting the web service revokes that reviewer's access, including any existing session.
+
+The coordinator submits from the final review screen once all five sections are valid. Each submission saves a timestamped snapshot of the answers and the verified S3 file versions at that point. Repeating a request with the same draft revision returns the current receipt without creating a duplicate. The team queue lists submitted agencies with their coordinator, reviewer, status and next action.
+
+A reviewer can assign the submission to themselves, leave a note for the coordinator, return one named section with a note, or approve the review. The coordinator can edit only a returned section and then resubmit. The prior submission and decisions remain in the history. Review approval hands the agency to assisted activation. File review uses the submitted file list and recorded references. Inventory parsing, private file retrieval for activation, WhatsApp verification and launch are handled in the activation workflow.
+
+If a decision conflicts with another update, reload the submission for the current status. To pause the queue, set `ONBOARDING_REVIEW_ENABLED=false` and restart. Previously submitted drafts keep their status, history, and edit restrictions. Resume with the same database and reviewer allowlist. Do not roll back to a version without review edit restrictions after publishing the queue. A migration owner can remove expired rows from `onboarding_reviewer_session`; retain `onboarding_review_event` for the audit history.
+
 ## Local results
+
+### Chunk 5
+
+- Seven focused checks passed against disposable Postgres. They covered role and tenant isolation, duplicate submissions, review decisions, a returned section, resubmission with separate snapshots and pinned files, approval, and prior questionnaire and upload behavior. Ruff and the Vite production build passed.
+- Chrome passed the mobile retry and resubmission flow, the desktop review flow, and the mobile queue layout against simulated API responses.
+- Stage Cognito team sign-in and the deployed Vercel queue during the full release verification.
 
 ### Chunk 4
 

@@ -16,6 +16,7 @@ from PIL import Image
 from app import onboarding
 from app import onboarding_auth as auth
 from app import onboarding_invite as operator
+from app import onboarding_questionnaire as questions
 from app import onboarding_store as store
 from app import onboarding_uploads as uploads
 from app.web import app
@@ -420,8 +421,125 @@ def test_private_upload_retries_validation_and_isolation(portal, monkeypatch):
         assert conn.execute("SELECT count(*) AS total FROM property").fetchone()["total"] == 0
 
 
+def test_review_round_trip_is_idempotent_and_scoped(portal, monkeypatch):
+    admin, _, identities = portal
+    for person in ("pearl", "cedar", "staff"):
+        identities[person] = (f"{POOL}:{uuid4()}", f"{person}@example.test")
+    draft_id, pearl = invite(admin, identities["pearl"][1], name="Pearl Realty")
+    _, cedar = invite(admin, identities["cedar"][1], name="Cedar Realty")
+    monkeypatch.setenv("ONBOARDING_REVIEW_ENABLED", "true")
+    monkeypatch.setenv("ONBOARDING_REVIEWER_EMAILS", "staff@example.test, backup@example.test")
+    url = f"{SETUP}/api/drafts/{draft_id}"
+    queue = f"{SETUP}/api/review/queue"
+    detail = f"{queue}/{draft_id}"
+    file_id, attempt_id = uuid4(), uuid4()
+    with store.connection(admin) as conn:
+        conn.execute(
+            """
+            INSERT INTO onboarding_upload (
+                draft_id, id, attempt_id, kind, filename, size_bytes, content_type, sha256,
+                property_reference, bucket, status, s3_version
+            ) VALUES
+                (%s, %s, %s, 'photo', 'front.png', 100, 'image/png', %s, 'P-102', 'test-bucket', 'staged', 'v42'),
+                (%s, %s, %s, 'inventory', 'pending.csv', 140, 'text/csv', %s, NULL, 'test-bucket', 'pending', NULL)
+            """,
+            (draft_id, file_id, attempt_id, "0" * 64, draft_id, uuid4(), uuid4(), "0" * 64),
+        )
+
+    with (TestClient(app, base_url=ORIGIN) as client, TestClient(app, base_url=ORIGIN) as other,
+          TestClient(app, base_url=ORIGIN) as team):
+        assert finish(client, start(client, pearl), "pearl").status_code == 303
+        assert finish(other, start(other, cedar), "cedar").status_code == 303
+        assert client.get(queue).status_code == 401
+        state = state_from(client.get(f"{SETUP}/review/sign-in", follow_redirects=False).headers["location"])
+        assert finish(client, state, "pearl").status_code == 403
+        assert client.get(queue).status_code == 401
+        state = state_from(team.get(f"{SETUP}/review/sign-in", follow_redirects=False).headers["location"])
+        assert finish(team, state, "staff").headers["location"] == "/onboarding-review"
+        assert team.get(f"{SETUP}/api/questionnaire").status_code == 401
+        assert team.get(queue).json()["items"] == []
+        assert team.get(detail).status_code == 404
+        assert other.post(f"{url}/submit", headers=HEADERS, json={"expected_revision": 0}).status_code == 404
+        assert client.post(f"{url}/submit", headers=HEADERS, json={"expected_revision": 0}).status_code == 422
+
+        answers_by_step = {}
+        for section in questions.SECTIONS:
+            step, answers = section["id"], {}
+            for field in section["fields"]:
+                if not field["required"] or not questions.applies(field, answers) or field["type"] == "verified_email":
+                    continue
+                kind = field["type"]
+                answers[field["key"]] = {
+                    "select": field.get("options", [""])[0],
+                    "checkboxes": field.get("options", [])[:1],
+                    "phone": "+92 300 0000000",
+                    "whatsapp_number": "+92 300 0000000",
+                    "roster": [{"name": "Test", "phone": "+92 300 0000000", "role": "Broker", "coverage": "Test"}],
+                }.get(kind, "Test answer")
+            answers_by_step[step] = answers
+            response = client.put(f"{url}/questionnaire/{step}", json={
+                "answers": answers, "expected_revision": step - 1, "advance": True,
+            }, headers=HEADERS)
+            assert response.status_code == 200, response.json()
+
+        with ThreadPoolExecutor(max_workers=2) as threads:
+            responses = list(threads.map(lambda _: client.post(f"{url}/submit", headers=HEADERS, json={
+                "expected_revision": 5,
+            }), range(2)))
+        assert [response.status_code for response in responses] == [200, 200]
+        receipt = responses[0].json()
+        assert [event["action"] for event in receipt["review"]["history"]] == ["submitted"]
+        assert team.get(queue).json()["items"][0]["owner"] == "pearl@example.test"
+        assert team.get(detail).json()["files"] == [{
+            "id": str(file_id), "kind": "photo", "filename": "front.png", "size_bytes": 100, "property_reference": "P-102",
+        }]
+        assert client.put(f"{url}/questionnaire/2", headers=HEADERS, json={
+            "expected_revision": receipt["revision"], "answers": answers_by_step[2],
+        }).status_code == 409
+
+        review = team.post(detail, headers=HEADERS, json={
+            "action": "return", "section": 2, "note": "Update the verification contact.", "expected_revision": 6,
+        })
+        assert review.status_code == 200, review.json()
+        assert review.json()["review"]["reviewer"] == "staff@example.test"
+        returned = client.get(f"{SETUP}/api/questionnaire").json()
+        assert returned["review"]["status"] == "changes_requested"
+        assert returned["review"]["history"][0]["note"] == "Update the verification contact."
+        assert returned["review"]["history"][0]["actor_email"] is None
+        assert client.put(f"{url}/questionnaire/1", headers=HEADERS, json={
+            "expected_revision": 7, "answers": answers_by_step[1],
+        }).status_code == 409
+        updated_answers = answers_by_step[2] | {"whatsapp.verification_contact": "Updated contact"}
+        updated = client.put(f"{url}/questionnaire/2", headers=HEADERS, json={
+            "expected_revision": 7, "answers": updated_answers, "advance": True,
+        })
+        assert updated.status_code == 200, updated.json()
+        assert team.get(detail).json()["questionnaire"]["2"] == answers_by_step[2]
+        submitted = client.post(f"{url}/submit", headers=HEADERS, json={"expected_revision": 8}).json()
+        assert submitted["review"]["status"] == "submitted"
+        assert team.get(detail).json()["questionnaire"]["2"] == updated_answers
+        assert team.post(detail, headers=HEADERS, json={"expected_revision": 8, "action": "approve"}).status_code == 409
+        approval = team.post(detail, headers=HEADERS, json={"expected_revision": 9, "action": "approve"}).json()
+        assert approval["review"]["status"] == "approved"
+        approved = client.get(f"{SETUP}/api/questionnaire").json()
+        assert [event["action"] for event in approved["review"]["history"]] == [
+            "approved", "resubmitted", "returned", "submitted",
+        ]
+        assert team.get(queue).json()["items"][0]["status"] == approved["review"]["status"]
+        monkeypatch.setenv("ONBOARDING_REVIEWER_EMAILS", "backup@example.test")
+        assert team.get(queue).status_code == 401
+
+    with store.connection(admin) as conn:
+        snapshot = conn.execute(
+            "SELECT snapshot FROM onboarding_review_event WHERE draft_id = %s AND action = 'submitted'",
+            (draft_id,),
+        ).fetchone()["snapshot"]
+        assert snapshot["files"][0]["version"] == "v42"
+        assert snapshot["files"][0]["key"] == f"staged/{draft_id}/{file_id}/{attempt_id}"
+        assert snapshot["questionnaire"]["2"] == answers_by_step[2]
+
+
 def test_questionnaire_conditions_and_field_types():
-    from app import onboarding_questionnaire as questions
 
     whatsapp = {
         "whatsapp.requested_number": "new number required",

@@ -191,9 +191,10 @@ def get_questionnaire(conn):
     return conn.execute(
         """
         SELECT d.id, d.agency_name, d.current_step, d.revision, d.updated_at,
-               d.questionnaire, i.email AS verified_email
+               d.questionnaire, d.review_status, d.reopened_section, d.reviewer_email, i.email AS verified_email
         FROM onboarding_draft d JOIN onboarding_invitation i ON i.draft_id = d.id
         WHERE i.accepted_at IS NOT NULL
+        FOR SHARE OF d
         """,
     ).fetchone()
 
