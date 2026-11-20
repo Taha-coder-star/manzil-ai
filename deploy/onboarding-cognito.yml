@@ -1,0 +1,74 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Invite-only Cognito managed login for Manzil client setup
+
+Parameters:
+  PortalOrigin:
+    Type: String
+    AllowedPattern: 'https://[a-z0-9.-]+'
+    Description: HTTPS origin of the FastAPI setup portal, with no trailing slash
+  DomainPrefix:
+    Type: String
+    AllowedPattern: '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    Description: Available Cognito domain prefix for this environment
+
+Resources:
+  SetupPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-coordinators'
+      UserPoolTier: ESSENTIALS
+      UsernameAttributes: [email]
+      UsernameConfiguration:
+        CaseSensitive: false
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      AutoVerifiedAttributes: [email]
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate: [email]
+      Policies:
+        SignInPolicy:
+          AllowedFirstAuthFactors: [EMAIL_OTP]
+      MfaConfiguration: 'OFF'
+
+  SetupClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: manzil-client-setup
+      UserPoolId: !Ref SetupPool
+      GenerateSecret: true
+      ExplicitAuthFlows: [ALLOW_USER_AUTH]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      ReadAttributes: [email, email_verified]
+      WriteAttributes: [email]
+      CallbackURLs:
+        - !Sub '${PortalOrigin}/client-setup/callback'
+
+  SetupDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref SetupPool
+      Domain: !Ref DomainPrefix
+      ManagedLoginVersion: 2
+
+  SetupBranding:
+    Type: AWS::Cognito::ManagedLoginBranding
+    DependsOn: SetupDomain
+    Properties:
+      UserPoolId: !Ref SetupPool
+      ClientId: !Ref SetupClient
+      UseCognitoProvidedValues: true
+
+Outputs:
+  UserPoolId:
+    Value: !Ref SetupPool
+  AppClientId:
+    Value: !Ref SetupClient
+  CognitoOrigin:
+    Value: !Sub 'https://${DomainPrefix}.auth.${AWS::Region}.amazoncognito.com'

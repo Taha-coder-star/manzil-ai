@@ -1,3 +1,10 @@
+2026-11-20 CLIENT SETUP CHUNK 2
+Added Cognito managed login, operator invitations and one draft per coordinator.
+Added tenant-scoped progress endpoints and an entry and resume page on FastAPI.
+Verified Postgres isolation and tested desktop invite, sign-out and mobile resume
+with simulated Cognito. Added the staging Cognito template and recovery steps.
+Keep the portal disabled until staging is configured and verified.
+
 2026-11-13 DAY13 CI FAILURE DIAGNOSED: TEST HELPER ONLY.
 Imported owner read-only CI diagnostics for3e24e4e: both Linux runs4124pass/1fail.
 Failure tests/test_handoff_db.py::test_after_the_handoff_the_ai_stays_silent was

@@ -1,3 +1,12 @@
+2026-11-20 CLIENT SETUP CHUNK 2 LOCAL IMPLEMENTATION
+The client setup route and operator invitation command are on the isolated
+feature/client-setup-invites branch, based on the backend release line that has
+migrations 018 through 020. Migration 021 adds separate onboarding records.
+Local checks covered invite acceptance, draft resume, cross-agency rejection,
+expired and repeated invitations, and an inactive WhatsApp route for new drafts.
+Use docs/CLIENT_SETUP.md for staging configuration, deployment order and recovery.
+Live Cognito OTP sign-in, staging review and repository publication are pending.
+
 2026-11-13 DAY13 CI CORRECTION: PRESERVE GATED-TURN TEST SENTINEL.
 Owner imported exact3e24e4e failed push43282665298/PR43282681155 logs. Both Linux
 runs:4124PASS/1FAIL, solely test_after_the_handoff_the_ai_stays_silent. The shared

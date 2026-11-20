@@ -59,6 +59,10 @@ def test_apply_and_repeat(migration_database, migration_files):
         "staff_segment",
         "staff_segment_item",
         "staff_card",
+        "onboarding_draft",
+        "onboarding_invitation",
+        "onboarding_membership",
+        "onboarding_session",
         "schema_migration",
     }
 

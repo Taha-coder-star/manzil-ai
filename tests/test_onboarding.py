@@ -1,0 +1,264 @@
+import base64
+import hashlib
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import onboarding
+from app import onboarding_auth as auth
+from app import onboarding_invite as operator
+from app import onboarding_store as store
+from app.web import app
+
+ORIGIN = "https://setup.example.test"
+HEADERS = {"Origin": ORIGIN}
+SETUP = "/client-setup"
+POOL = "us-east-1_TestPool"
+
+
+@pytest.fixture
+def settings():
+    return auth.Settings(ORIGIN, "https://cognito.example.test", POOL, "sampleclient",
+                         "local-client-placeholder", b"local-test-cookie-key-only" * 2, "unused")
+
+
+@pytest.fixture
+def portal(monkeypatch, app_role_db):
+    admin, runtime, _ = app_role_db
+    monkeypatch.setenv("DATABASE_URL", runtime)
+    monkeypatch.setenv("ONBOARDING_ENABLED", "true")
+    monkeypatch.setenv("ONBOARDING_ORIGIN", ORIGIN)
+    monkeypatch.setenv("ONBOARDING_COGNITO_ORIGIN", "https://cognito.example.test")
+    monkeypatch.setenv("ONBOARDING_COGNITO_POOL_ID", POOL)
+    monkeypatch.setenv("ONBOARDING_COGNITO_CLIENT_ID", "sampleclient")
+    monkeypatch.setenv("ONBOARDING_COGNITO_CLIENT_SECRET", "local-client-placeholder")
+    monkeypatch.setenv("ONBOARDING_COOKIE_SECRET", "local-test-cookie-key-only" * 2)
+    identities = {}
+    monkeypatch.setattr(auth, "verified_identity", lambda config, code, verifier: identities[code])
+    return admin, runtime, identities
+
+
+def invite(admin, email, name="Test Realty", ttl=timedelta(hours=1)):
+    token = store.create_token()
+    with store.connection(admin) as conn:
+        draft = store.issue_invitation(conn, store.hash_token(token), ttl, agency_name=name, email=email)
+    return draft, token
+
+
+def state_from(url):
+    return parse_qs(urlsplit(url).query)["state"][0]
+
+
+def start(client, token=None):
+    if token is None:
+        response = client.get(f"{SETUP}/sign-in", follow_redirects=False)
+        assert response.status_code == 303
+        return state_from(response.headers["location"])
+    response = client.post(f"{SETUP}/invite", json={"token": token}, headers=HEADERS)
+    assert response.status_code == 200
+    return state_from(response.json()["authorization_url"])
+
+
+def finish(client, state, code):
+    return client.get(f"{SETUP}/callback", params={"state": state, "code": code}, follow_redirects=False)
+
+
+def test_setup_is_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("ONBOARDING_ENABLED", raising=False)
+    with TestClient(app) as client:
+        assert client.get(SETUP).status_code == 404
+        assert client.get(f"{SETUP}/api/draft").status_code == 404
+        assert client.get("/live").status_code == 200
+
+
+def test_signed_flow_binds_state_and_pkce_and_expires(monkeypatch, settings):
+    monkeypatch.setattr(auth.time, "time", lambda: 1000)
+    invite_hash = store.hash_token(store.create_token())
+    url, cookie = auth.begin_login(settings, invite_hash)
+    params = parse_qs(urlsplit(url).query)
+    state = params["state"][0]
+    flow = auth.read_flow(settings, cookie, state)
+    expected = base64.urlsafe_b64encode(
+        hashlib.sha256(flow["verifier"].encode()).digest(),
+    ).decode().rstrip("=")
+    assert flow["invite"] == invite_hash
+    assert params["code_challenge"] == [expected]
+    assert params["code_challenge_method"] == ["S256"]
+    assert params["redirect_uri"] == [f"{ORIGIN}{SETUP}/callback"]
+    assert params["scope"] == ["openid email"]
+    with pytest.raises(auth.AuthenticationRejected):
+        auth.read_flow(settings, cookie, store.create_token())
+    with pytest.raises(auth.AuthenticationRejected):
+        auth.read_flow(settings, "x" + cookie, state)
+    monkeypatch.setattr(auth.time, "time", lambda: 1000 + auth.FLOW_SECONDS)
+    with pytest.raises(auth.AuthenticationRejected):
+        auth.read_flow(settings, cookie, state)
+
+
+@pytest.mark.parametrize("verified", ["true", "false", None])
+def test_cognito_exchanges_code_and_requires_verified_email(monkeypatch, settings, verified):
+    requests = []
+    subject = str(uuid4())
+
+    def provider(request):
+        requests.append(request)
+        if request.url.path == "/oauth2/token":
+            return httpx.Response(200, json={"access_token": "test-access"})
+        assert request.url.path == "/oauth2/userInfo"
+        return httpx.Response(200, json={
+            "sub": subject, "email": "Coordinator@Example.test", "email_verified": verified,
+        })
+
+    client_type = httpx.Client
+    monkeypatch.setattr(auth.httpx, "Client", lambda **kwargs: client_type(
+        transport=httpx.MockTransport(provider), **kwargs,
+    ))
+    if verified == "true":
+        assert auth.verified_identity(settings, "test-code", "test-verifier") == (
+            f"{POOL}:{subject}", "coordinator@example.test",
+        )
+    else:
+        with pytest.raises(auth.EmailVerificationRequired):
+            auth.verified_identity(settings, "test-code", "test-verifier")
+    exchange, user_info = requests
+    assert exchange.url.host == "cognito.example.test"
+    assert parse_qs(exchange.content.decode()) == {
+        "grant_type": ["authorization_code"], "code": ["test-code"],
+        "redirect_uri": [f"{ORIGIN}{SETUP}/callback"], "code_verifier": ["test-verifier"],
+    }
+    assert exchange.headers["authorization"].startswith("Basic ")
+    assert user_info.headers["authorization"] == "Bearer test-access"
+
+
+def test_callback_queries_are_redacted():
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "%s", (
+        f"{SETUP}/callback?code=opaque&state=opaque",
+    ), None)
+    onboarding.RedactCallbackQueryFilter().filter(record)
+    assert record.getMessage() == f"{SETUP}/callback"
+
+
+def test_coordinators_accept_invites_resume_and_stay_isolated(portal):
+    admin, runtime, identities = portal
+    identities["pearl"] = (f"{POOL}:{uuid4()}", "pearl@example.test")
+    identities["cedar"] = (f"{POOL}:{uuid4()}", "cedar@example.test")
+    a, link_a = invite(admin, identities["pearl"][1], name="Pearl Realty")
+    b, link_b = invite(admin, identities["cedar"][1], name="Cedar Realty")
+
+    with TestClient(app, base_url=ORIGIN) as first, TestClient(app, base_url=ORIGIN) as second:
+        assert first.get(f"{SETUP}/api/draft").status_code == 401
+        accepted = finish(first, start(first, link_a), "pearl")
+        assert accepted.status_code == 303
+        session_header = accepted.headers.get_list("set-cookie")[-1]
+        assert "__Host-manzil_setup_session=" in session_header
+        assert "Secure" in session_header and "HttpOnly" in session_header and "SameSite=lax" in session_header
+        summary = first.get(SETUP)
+        assert "Pearl Realty" in summary.text
+        assert summary.headers["Referrer-Policy"] == "same-origin"
+        assert accepted.headers["Referrer-Policy"] == "no-referrer"
+        assert finish(second, start(second, link_b), "cedar").status_code == 303
+
+        progress = {"current_step": 3, "expected_revision": 0}
+        assert first.patch(f"{SETUP}/api/drafts/{a}/progress", json=progress).status_code == 403
+        own = first.patch(f"{SETUP}/api/drafts/{a}/progress", json=progress, headers=HEADERS)
+        assert own.json()["revision"] == 1 and own.json()["current_step"] == 3
+        assert first.patch(f"{SETUP}/api/drafts/{a}/progress", json=progress, headers=HEADERS).status_code == 409
+        assert second.get(f"{SETUP}/api/drafts/{a}").status_code == 404
+        assert second.patch(f"{SETUP}/api/drafts/{a}/progress", json=progress, headers=HEADERS).status_code == 404
+        assert first.get(f"{SETUP}/api/drafts/{b}").status_code == 404
+
+        assert first.post(f"{SETUP}/sign-out", headers=HEADERS, follow_redirects=False).status_code == 303
+        assert first.get(f"{SETUP}/api/draft").status_code == 401
+    with TestClient(app, base_url=ORIGIN) as another_device:
+        assert finish(another_device, start(another_device), "pearl").status_code == 303
+        resumed = another_device.get(f"{SETUP}/api/draft").json()
+        assert resumed["id"] == str(a) and resumed["current_step"] == 3 and resumed["revision"] == 1
+
+    with store.connection(runtime) as conn:
+        assert store.get_draft(conn) is None
+        assert conn.execute("SELECT * FROM onboarding_membership").fetchall() == []
+        assert conn.execute("SELECT * FROM onboarding_invitation").fetchall() == []
+        assert conn.execute("SELECT * FROM onboarding_session").fetchall() == []
+    with store.connection(admin) as conn:
+        for table in ("agency", "staff", "inbound_event", "job", "outbound_message"):
+            assert conn.execute(f"SELECT count(*) AS total FROM {table}").fetchone()["total"] == 0
+
+
+def test_expired_wrong_account_and_reused_invites(portal):
+    admin, _, identities = portal
+    identities["right"] = (f"{POOL}:{uuid4()}", "right@example.test")
+    identities["other"] = (f"{POOL}:{uuid4()}", "other@example.test")
+    _, expired = invite(admin, "expired@example.test", ttl=timedelta(seconds=-1))
+    draft, token = invite(admin, identities["right"][1])
+    with TestClient(app, base_url=ORIGIN) as client:
+        for unavailable in (expired, store.create_token()):
+            response = client.post(f"{SETUP}/invite", json={"token": unavailable}, headers=HEADERS)
+            assert response.status_code == 410
+        assert finish(client, start(client), "other").status_code == 403
+        assert finish(client, start(client, token), "other").status_code == 403
+        assert client.get(f"{SETUP}/api/draft").status_code == 401
+        assert finish(client, start(client, token), "right").status_code == 303
+        assert client.get(f"{SETUP}/api/draft").json()["id"] == str(draft)
+        assert client.post(f"{SETUP}/invite", json={"token": token}, headers=HEADERS).status_code == 410
+
+
+def test_invite_is_rechecked_after_login_starts(portal):
+    admin, _, identities = portal
+    identities["right"] = (f"{POOL}:{uuid4()}", "right@example.test")
+    draft, token = invite(admin, identities["right"][1])
+    with TestClient(app, base_url=ORIGIN) as client:
+        state = start(client, token)
+        with store.connection(admin) as conn:
+            conn.execute("UPDATE onboarding_invitation SET expires_at = now() WHERE draft_id = %s", (draft,))
+        assert finish(client, state, "right").status_code == 410
+        assert client.get(f"{SETUP}/api/draft").status_code == 401
+
+
+def test_acceptance_is_atomic(portal):
+    admin, runtime, _ = portal
+    email = "coordinator@example.test"
+    draft, token = invite(admin, email)
+    principal = f"{POOL}:{uuid4()}"
+
+    def accept():
+        try:
+            with store.connection(runtime) as conn:
+                store.start_session(conn, principal, store.create_token(),
+                                    invite_hash=store.hash_token(token), email=email)
+        except store.InvitationUnavailable:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(accept) for _ in range(2)]
+        assert sorted(attempt.result() for attempt in attempts) == [False, True]
+    with store.connection(admin) as conn:
+        assert conn.execute("SELECT draft_id FROM onboarding_membership").fetchone()["draft_id"] == draft
+        assert conn.execute("SELECT count(*) AS total FROM onboarding_session").fetchone()["total"] == 1
+
+
+def test_operator_reissues_link_for_same_draft(portal, monkeypatch, tmp_path, capsys):
+    admin, runtime, _ = portal
+    monkeypatch.setenv("ONBOARDING_OPERATOR_DATABASE_URL", admin)
+    original = tmp_path / "original.txt"
+    replacement = tmp_path / "replacement.txt"
+    assert operator.main([
+        "--agency", "Pearl Realty", "--email", "Coordinator@Example.test", "--private-link-file", str(original),
+    ]) == 0
+    with store.connection(admin) as conn:
+        draft = conn.execute("SELECT draft_id FROM onboarding_invitation").fetchone()["draft_id"]
+    assert operator.main(["--reissue", str(draft), "--private-link-file", str(replacement)]) == 0
+    old_token = urlsplit(original.read_text().strip()).fragment
+    new_token = urlsplit(replacement.read_text().strip()).fragment
+    assert old_token != new_token
+    output = capsys.readouterr().out
+    assert old_token not in output and new_token not in output
+    with store.connection(runtime) as conn:
+        assert not store.invitation_pending(conn, store.hash_token(old_token))
+        assert store.invitation_pending(conn, store.hash_token(new_token))
