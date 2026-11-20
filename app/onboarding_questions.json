@@ -1,0 +1,408 @@
+[
+  {
+    "id": 1,
+    "title": "Agency details",
+    "description": "Tell us about your agency and who can approve setup decisions.",
+    "fields": [
+      {
+        "key": "agency.name",
+        "label": "Agency or business name",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "agency.display_name",
+        "label": "Business name shown to customers",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "agency.office_address",
+        "label": "Office address",
+        "type": "textarea",
+        "required": true
+      },
+      {
+        "key": "agency.maps_url",
+        "label": "Google Maps link",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "agency.business_hours",
+        "label": "Business hours and working days",
+        "type": "textarea",
+        "required": true
+      },
+      {
+        "key": "agency.web_links",
+        "label": "Website and social media links",
+        "type": "textarea",
+        "required": false,
+        "help": "Add any links you want Manzil to have during setup."
+      },
+      {
+        "key": "coordinator.name",
+        "label": "Coordinator’s name",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "coordinator.phone",
+        "label": "Coordinator’s phone number",
+        "type": "phone",
+        "required": true,
+        "help": "Include the country code, for example +92."
+      },
+      {
+        "key": "coordinator.email",
+        "label": "Invited email address",
+        "type": "verified_email",
+        "required": true,
+        "help": "This is the verified address used to sign in."
+      },
+      {
+        "key": "agency.approver",
+        "label": "Who can approve setup decisions, listing access and the final launch?",
+        "type": "textarea",
+        "required": true,
+        "help": "Name, position and contact details. This person approves staff access, customer-visible property information and launch."
+      },
+      {
+        "key": "agency.office_count",
+        "label": "How many offices or branches do you operate?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "One office",
+          "Multiple branches"
+        ]
+      },
+      {
+        "key": "agency.initial_branches",
+        "label": "Which branch or branches should be included initially?",
+        "type": "textarea",
+        "required": true,
+        "help": "State one branch, name the selected branches, or write all branches. We will confirm the agreed scope."
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "title": "WhatsApp setup",
+    "description": "Tell us which WhatsApp number you want to use and who can verify it.",
+    "fields": [
+      {
+        "key": "whatsapp.requested_number",
+        "label": "Which phone number should customers message?",
+        "type": "whatsapp_number",
+        "required": true,
+        "help": "Enter the full number with its country code, or enter “New number required”."
+      },
+      {
+        "key": "whatsapp.current_connection",
+        "label": "What is this number currently using?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Ordinary WhatsApp",
+          "WhatsApp Business app",
+          "Existing API/CRM service",
+          "New number / not registered",
+          "Not sure"
+        ]
+      },
+      {
+        "key": "whatsapp.keep_business_app",
+        "label": "Must staff continue using the WhatsApp Business app on this number?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Yes - staff must continue reading and replying in the app",
+          "No - this number can be dedicated to Manzil AI",
+          "Not sure - discuss during setup"
+        ],
+        "help": "Keeping the app alongside the system depends on the available onboarding method and integration support."
+      },
+      {
+        "key": "whatsapp.current_use",
+        "label": "Is this number used only for business or also for personal conversations?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Business only",
+          "Business and personal",
+          "New number / not yet used"
+        ]
+      },
+      {
+        "key": "whatsapp.verification_contact",
+        "label": "Who controls the SIM/number and can receive a verification SMS or call?",
+        "type": "textarea",
+        "required": true,
+        "help": "Provide the person's name and contact details. Do not send verification codes here."
+      },
+      {
+        "key": "whatsapp.has_meta_portfolio",
+        "label": "Do you have a Meta/Facebook Business Portfolio?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Yes",
+          "No",
+          "Not sure"
+        ]
+      },
+      {
+        "key": "whatsapp.meta_admin_contact",
+        "label": "Who has administrator access to the Meta/Facebook Business Portfolio?",
+        "type": "textarea",
+        "required": true,
+        "help": "Provide their name and contact details.",
+        "when": {
+          "field": "whatsapp.has_meta_portfolio",
+          "is": "Yes"
+        }
+      },
+      {
+        "key": "whatsapp.accepts_dedicated_number",
+        "label": "If the existing number cannot be connected suitably, would you accept a new dedicated number?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Yes",
+          "No",
+          "Discuss with us first"
+        ],
+        "when": {
+          "field": "whatsapp.requested_number",
+          "is_not": "New number required"
+        }
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "title": "Staff and brokers",
+    "description": "Tell us who maintains listings and who handles customer enquiries.",
+    "fields": [
+      {
+        "key": "team.roster_method",
+        "label": "Staff roster submission",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Already provided a staff roster to Manzil",
+          "Providing the roster below",
+          "Will provide before setup"
+        ]
+      },
+      {
+        "key": "team.roster_entries",
+        "label": "Staff and broker roster",
+        "type": "roster",
+        "required": false,
+        "help": "Add each person’s name, WhatsApp number, role, and branch or area.",
+        "when": {
+          "field": "team.roster_method",
+          "is": "Providing the roster below"
+        }
+      },
+      {
+        "key": "team.listing_editors",
+        "label": "Who adds and updates property listings?",
+        "type": "textarea",
+        "required": true
+      },
+      {
+        "key": "team.enquiry_recipients",
+        "label": "Who receives customer enquiries and visit requests?",
+        "type": "textarea",
+        "required": true
+      },
+      {
+        "key": "team.primary_and_backup_broker",
+        "label": "Who is the main broker, and who is the backup?",
+        "type": "textarea",
+        "required": true,
+        "help": "Provide both names, or state that no backup is available."
+      },
+      {
+        "key": "team.routing_preference",
+        "label": "Should enquiries go to one broker or different brokers by area/property?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "One broker",
+          "Different brokers by area",
+          "Different brokers by property",
+          "Discuss during setup"
+        ]
+      },
+      {
+        "key": "team.fallback_and_allocation",
+        "label": "Routing details and contact if a broker is unavailable",
+        "type": "textarea",
+        "required": true,
+        "help": "Name the fallback contact. If requesting different brokers, explain the allocation rules."
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "title": "Inventory and files",
+    "description": "Tell us which materials you have ready and what can be shared with customers.",
+    "fields": [
+      {
+        "key": "inventory.submission_status",
+        "label": "Property inventory submission",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Already provided inventory to Manzil",
+          "Will complete the inventory template",
+          "Will provide records before setup",
+          "No inventory ready yet"
+        ]
+      },
+      {
+        "key": "inventory.photo_status",
+        "label": "Property photo submission",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Already provided photos grouped by property reference",
+          "Will provide photos before setup",
+          "No photos available"
+        ]
+      },
+      {
+        "key": "inventory.sharing_restrictions",
+        "label": "Any information or photos that must not be shared with customers?",
+        "type": "textarea",
+        "required": true,
+        "help": "Identify the property references and exact restrictions, or write None. Mark restricted files clearly; do not mix private files into customer-ready photo folders."
+      },
+      {
+        "key": "inventory.material_permission",
+        "label": "Do you have permission to use the supplied listings and photos?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Yes - permission confirmed for all supplied material",
+          "Some material still needs permission",
+          "Not yet confirmed"
+        ]
+      },
+      {
+        "key": "inventory.maintenance_owner",
+        "label": "Who will keep prices and availability current?",
+        "type": "textarea",
+        "required": true,
+        "help": "Name, role and contact details."
+      },
+      {
+        "key": "inventory.sells_builder_projects",
+        "label": "Do you sell builder projects?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Yes",
+          "No"
+        ]
+      },
+      {
+        "key": "inventory.builder_requirements",
+        "label": "Builder project requirements, if applicable",
+        "type": "textarea",
+        "required": false,
+        "help": "Describe any installment, unit-selection, or booking requirements.",
+        "when": {
+          "field": "inventory.sells_builder_projects",
+          "is": "Yes"
+        }
+      }
+    ]
+  },
+  {
+    "id": 5,
+    "title": "Customer rules",
+    "description": "Set expectations for how Manzil should handle customer enquiries.",
+    "fields": [
+      {
+        "key": "customer.language_preferences",
+        "label": "Preferred customer language",
+        "type": "checkboxes",
+        "required": true,
+        "options": [
+          "English",
+          "Roman Urdu",
+          "Urdu"
+        ],
+        "help": "Select all that apply."
+      },
+      {
+        "key": "customer.service_coverage",
+        "label": "Main areas and property types you serve",
+        "type": "textarea",
+        "required": true
+      },
+      {
+        "key": "customer.greeting",
+        "label": "Preferred introduction/greeting for the assistant",
+        "type": "textarea",
+        "required": true,
+        "help": "Provide wording, or write Please propose one."
+      },
+      {
+        "key": "customer.ai_disclosure_wording",
+        "label": "Should customers be told the assistant uses AI?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Yes - use a clear introduction (recommended)",
+          "Discuss wording with us"
+        ]
+      },
+      {
+        "key": "customer.handoff_triggers",
+        "label": "When should an enquiry be passed to a human broker?",
+        "type": "textarea",
+        "required": true,
+        "help": "For example: customer requests an agent, asks to arrange a visit, or needs negotiation."
+      },
+      {
+        "key": "customer.human_confirmation_owners",
+        "label": "Who confirms availability, prices, negotiations and visit timings?",
+        "type": "textarea",
+        "required": true,
+        "help": "Name the responsible person or people. A visit request does not itself confirm an appointment."
+      },
+      {
+        "key": "customer.after_hours_policy",
+        "label": "What should happen outside office hours?",
+        "type": "textarea",
+        "required": true,
+        "help": "Describe the desired response and when a human should follow up."
+      },
+      {
+        "key": "customer.restrictions",
+        "label": "Topics, claims or information the assistant must avoid",
+        "type": "textarea",
+        "required": true,
+        "help": "List restrictions, or write None."
+      },
+      {
+        "key": "customer.launch_audience",
+        "label": "Should the initial launch handle all incoming enquiries or a limited pilot group?",
+        "type": "select",
+        "required": true,
+        "options": [
+          "Limited pilot group first",
+          "All incoming enquiries after acceptance",
+          "Discuss during setup"
+        ]
+      }
+    ]
+  }
+]

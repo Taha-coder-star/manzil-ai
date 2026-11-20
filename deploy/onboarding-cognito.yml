@@ -10,6 +10,12 @@ Parameters:
     Type: String
     AllowedPattern: '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
     Description: Available Cognito domain prefix for this environment
+  SesIdentityArn:
+    Type: String
+    Description: ARN of a verified SES email address or domain in a supported region
+  SesFromAddress:
+    Type: String
+    Description: Sender email address covered by the SES identity
 
 Resources:
   SetupPool:
@@ -25,6 +31,10 @@ Resources:
       AdminCreateUserConfig:
         AllowAdminCreateUserOnly: true
       AutoVerifiedAttributes: [email]
+      EmailConfiguration:
+        EmailSendingAccount: DEVELOPER
+        SourceArn: !Ref SesIdentityArn
+        From: !Ref SesFromAddress
       UserAttributeUpdateSettings:
         AttributesRequireVerificationBeforeUpdate: [email]
       Policies:

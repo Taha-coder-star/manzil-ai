@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 SESSION_SECONDS = 3600
@@ -183,4 +184,28 @@ def save_progress(conn, draft_id, step, expected_revision):
         RETURNING id, agency_name, current_step, revision, updated_at
         """,
         (step, draft_id, expected_revision),
+    ).fetchone()
+
+
+def get_questionnaire(conn):
+    return conn.execute(
+        """
+        SELECT d.id, d.agency_name, d.current_step, d.revision, d.updated_at,
+               d.questionnaire, i.email AS verified_email
+        FROM onboarding_draft d JOIN onboarding_invitation i ON i.draft_id = d.id
+        WHERE i.accepted_at IS NOT NULL
+        """,
+    ).fetchone()
+
+
+def save_questionnaire(conn, draft_id, step, answers, expected_revision, current_step):
+    return conn.execute(
+        """
+        UPDATE onboarding_draft
+        SET questionnaire = jsonb_set(questionnaire, ARRAY[%s::text], %s),
+            current_step = %s, revision = revision + 1, updated_at = statement_timestamp()
+        WHERE id = %s AND revision = %s
+        RETURNING revision
+        """,
+        (str(step), Jsonb(answers), current_step, draft_id, expected_revision),
     ).fetchone()

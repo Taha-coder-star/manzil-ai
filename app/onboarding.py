@@ -11,13 +11,14 @@ from typing import Annotated
 from uuid import UUID
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import onboarding_auth as auth
+from app import onboarding_questionnaire as questions
 from app import onboarding_store as store
 
 PATH = auth.PORTAL_PATH
@@ -124,6 +125,23 @@ class Draft(BaseModel):
     updated_at: datetime
 
 
+Answer = str | list[str] | list[dict[str, str]]
+
+
+class SectionSave(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_revision: int = Field(ge=0, lt=2**31 - 1)
+    advance: bool = False
+    answers: dict[str, Answer] = Field(max_length=20)
+
+
+class QuestionnaireDraft(Draft):
+    questionnaire: dict[str, dict[str, Answer]]
+    verified_email: str
+    completed_steps: list[int]
+    sections: list[dict]
+
+
 def config():
     try:
         settings = auth.settings()
@@ -211,6 +229,8 @@ def setup_home(request: Request, settings: SetupSettings):
         return sign_in_page()
     if draft is None:
         return sign_in_page()
+    if settings.questionnaire_enabled:
+        return RedirectResponse(settings.landing_path, status_code=303)
     response = page("Your agency setup", f"""
 <h2>{escape(draft['agency_name'])}</h2>
 <p>Draft saved. Step {draft['current_step']} of 5.</p>
@@ -278,7 +298,7 @@ def callback(request: Request, settings: SetupSettings):
         return callback_error(settings, "Open your invitation and use the email address it was sent to.", 403)
     except store.CoordinatorAlreadyAssigned:
         return callback_error(settings, "This sign-in already has a setup draft. Contact Manzil for help.", 409)
-    response = RedirectResponse(PATH, status_code=303)
+    response = RedirectResponse(settings.landing_path, status_code=303)
     clear_cookie(response, settings, "flow")
     set_cookie(response, settings, "session", session, store.SESSION_SECONDS)
     return response
@@ -298,7 +318,7 @@ def sign_out(request: Request, settings: SetupSettings):
     if store.hash_token(token) is not None:
         with store.connection(settings.database_url) as conn:
             store.end_session(conn, token)
-    response = RedirectResponse(PATH, status_code=303)
+    response = RedirectResponse(settings.landing_path, status_code=303)
     clear_cookie(response, settings, "flow")
     clear_cookie(response, settings, "session")
     return response
@@ -333,3 +353,37 @@ def update_progress(draft_id: UUID, progress: ProgressRequest, request: Request,
         if store.get_draft(conn, draft_id) is None:
             raise HTTPException(404, "Draft not found")
         raise HTTPException(409, "Draft progress changed. Reload your draft and try again.")
+
+
+def questionnaire_for_member(conn):
+    draft = store.get_questionnaire(conn)
+    if draft is None:
+        raise HTTPException(404, "Draft not found")
+    draft["completed_steps"] = questions.completed_steps(draft["questionnaire"], draft["verified_email"])
+    draft["sections"] = questions.SECTIONS
+    return draft
+
+
+@router.get("/api/questionnaire", response_model=QuestionnaireDraft)
+def read_questionnaire(request: Request, settings: SetupSettings):
+    with member_connection(request, settings) as conn:
+        return questionnaire_for_member(conn)
+
+
+@router.put("/api/drafts/{draft_id}/questionnaire/{step}", response_model=QuestionnaireDraft)
+def save_section(draft_id: UUID, step: Annotated[int, Path(ge=1, le=questions.LAST_STEP)],
+                 progress: SectionSave, request: Request, settings: SetupSettings):
+    require_origin(request, settings)
+    with member_connection(request, settings) as conn:
+        draft = questionnaire_for_member(conn)
+        if draft["id"] != draft_id:
+            raise HTTPException(404, "Draft not found")
+        answers, errors = questions.validate(step, progress.answers, draft["verified_email"],
+                                              complete=progress.advance)
+        if errors:
+            raise HTTPException(422, {"message": "Check the answers marked below.", "fields": errors})
+        current_step = min(step + int(progress.advance), questions.LAST_STEP)
+        if store.save_questionnaire(conn, draft_id, step, answers, progress.expected_revision,
+                                    current_step) is None:
+            raise HTTPException(409, "Draft progress changed. Reload your draft and try again.")
+        return questionnaire_for_member(conn)

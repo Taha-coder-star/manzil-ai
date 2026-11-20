@@ -1,3 +1,10 @@
+2026-11-20 CLIENT SETUP CHUNK 3 QUESTIONNAIRE
+Migration 022 adds questionnaire answers to existing drafts. The backend serves
+all five definitions and saves one section with an expected draft revision.
+The verified invite email comes from the accepted invitation. Use the staged
+release order and SES setup in docs/CLIENT_SETUP.md before enabling the React
+landing page. Live Cognito, Vercel acceptance and PR publication remain pending.
+
 2026-11-20 CLIENT SETUP CHUNK 2 LOCAL IMPLEMENTATION
 The client setup route and operator invitation command are on the isolated
 feature/client-setup-invites branch, based on the backend release line that has

@@ -16,6 +16,7 @@ import httpx
 from app.onboarding_store import create_token, hash_token, normalize_email
 
 PORTAL_PATH = "/client-setup"
+QUESTIONNAIRE_PATH = "/onboarding"
 FLOW_SECONDS = 600
 
 
@@ -66,6 +67,7 @@ class Settings:
     client_secret: str = field(repr=False)
     cookie_key: bytes = field(repr=False)
     database_url: str = field(repr=False)
+    questionnaire_enabled: bool = False
 
     @property
     def callback_url(self):
@@ -74,6 +76,10 @@ class Settings:
     @property
     def secure_cookies(self):
         return self.portal_origin.startswith("https://")
+
+    @property
+    def landing_path(self):
+        return QUESTIONNAIRE_PATH if self.questionnaire_enabled else PORTAL_PATH
 
 
 def settings():
@@ -93,7 +99,7 @@ def settings():
     ):
         raise SetupConfigurationError
     return Settings(portal_origin, cognito_origin, pool_id, client_id, client_secret,
-                    cookie_key, database_url)
+                    cookie_key, database_url, os.getenv("ONBOARDING_QUESTIONNAIRE_ENABLED") == "true")
 
 
 def _base64url(raw):

@@ -262,3 +262,85 @@ def test_operator_reissues_link_for_same_draft(portal, monkeypatch, tmp_path, ca
     with store.connection(runtime) as conn:
         assert not store.invitation_pending(conn, store.hash_token(old_token))
         assert store.invitation_pending(conn, store.hash_token(new_token))
+
+
+def test_questionnaire_saves_persists_and_keeps_agencies_isolated(portal, monkeypatch):
+    admin, _, identities = portal
+    identities["pearl"] = (f"{POOL}:{uuid4()}", "pearl@example.test")
+    identities["cedar"] = (f"{POOL}:{uuid4()}", "cedar@example.test")
+    a, link_a = invite(admin, identities["pearl"][1], name="Pearl Realty")
+    _, link_b = invite(admin, identities["cedar"][1], name="Cedar Realty")
+    monkeypatch.setenv("ONBOARDING_QUESTIONNAIRE_ENABLED", "true")
+    url = f"{SETUP}/api/drafts/{a}/questionnaire/1"
+    payload = {"answers": {"agency.name": "Pearl Realty"}, "expected_revision": 0}
+
+    with TestClient(app, base_url=ORIGIN) as first, TestClient(app, base_url=ORIGIN) as second:
+        assert first.get(f"{SETUP}/api/questionnaire").status_code == 401
+        response = finish(first, start(first, link_a), "pearl")
+        assert response.headers["location"] == "/onboarding"
+        assert finish(second, start(second, link_b), "cedar").status_code == 303
+
+        opened = first.get(f"{SETUP}/api/questionnaire").json()
+        assert opened["verified_email"] == "pearl@example.test"
+        assert opened["completed_steps"] == [] and opened["questionnaire"] == {}
+        assert [len(section["fields"]) for section in opened["sections"]] == [12, 8, 7, 7, 9]
+        assert second.get(f"{SETUP}/api/questionnaire").json()["verified_email"] == "cedar@example.test"
+        assert second.put(url, json=payload, headers=HEADERS).status_code == 404
+        assert first.put(url, json=payload).status_code == 403
+
+        invalid = first.put(url, json=payload | {"advance": True}, headers=HEADERS)
+        assert invalid.status_code == 422
+        assert "coordinator.phone" in invalid.json()["detail"]["fields"]
+        bad_email = payload | {"answers": {"coordinator.email": "different@example.test"}}
+        assert first.put(url, json=bad_email, headers=HEADERS).status_code == 422
+        assert first.put(url, json=payload, headers=HEADERS).json()["current_step"] == 1
+        assert first.put(url, json=payload, headers=HEADERS).status_code == 409
+
+        complete = {
+            "agency.name": "Pearl Realty", "agency.display_name": "Pearl", "agency.office_address": "Karachi",
+            "agency.business_hours": "Weekdays", "coordinator.name": "A. Coordinator",
+            "coordinator.phone": "+92 300 0000000", "agency.approver": "A. Coordinator",
+            "agency.office_count": "One office", "agency.initial_branches": "Karachi",
+        }
+        result = first.put(url, json={"answers": complete, "expected_revision": 1, "advance": True},
+                           headers=HEADERS).json()
+        assert result["completed_steps"] == [1] and result["current_step"] == 2
+        assert result["revision"] == 2
+        assert "questionnaire" not in first.get(f"{SETUP}/api/draft").json()
+
+    with TestClient(app, base_url=ORIGIN) as another_device:
+        assert finish(another_device, start(another_device), "pearl").status_code == 303
+        resumed = another_device.get(f"{SETUP}/api/questionnaire").json()
+        assert resumed["id"] == str(a) and resumed["current_step"] == 2
+        assert resumed["questionnaire"] == {"1": complete}
+
+
+def test_questionnaire_conditions_and_field_types():
+    from app import onboarding_questionnaire as questions
+
+    whatsapp = {
+        "whatsapp.requested_number": "new number required",
+        "whatsapp.current_connection": "New number / not registered",
+        "whatsapp.keep_business_app": "No - this number can be dedicated to Manzil AI",
+        "whatsapp.current_use": "New number / not yet used",
+        "whatsapp.verification_contact": "A. Coordinator",
+        "whatsapp.has_meta_portfolio": "No",
+        "whatsapp.meta_admin_contact": "Previously entered contact",
+        "whatsapp.accepts_dedicated_number": "No",
+    }
+    saved, errors = questions.validate(2, whatsapp, "coordinator@example.test", complete=True)
+    assert errors == {} and saved["whatsapp.requested_number"] == "New number required"
+    assert "whatsapp.meta_admin_contact" not in saved and "whatsapp.accepts_dedicated_number" not in saved
+    whatsapp["whatsapp.has_meta_portfolio"] = "Yes"
+    del whatsapp["whatsapp.meta_admin_contact"]
+    assert "whatsapp.meta_admin_contact" in questions.validate(2, whatsapp, "", complete=True)[1]
+
+    roster = {"name": "B. Agent", "phone": "+92 300 0000000", "role": "Broker", "coverage": "Karachi"}
+    team = {"team.roster_method": "Providing the roster below", "team.roster_entries": [roster]}
+    assert questions.validate(3, team, "", complete=False) == (team, {})
+    team["team.roster_entries"] = [roster | {"phone": "03000000000"}]
+    assert "team.roster_entries" in questions.validate(3, team, "", complete=False)[1]
+    languages = {"customer.language_preferences": ["Urdu", "English", "Urdu"]}
+    assert questions.validate(5, languages, "", complete=False)[0] == {
+        "customer.language_preferences": ["English", "Urdu"],
+    }

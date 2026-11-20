@@ -1,3 +1,8 @@
+2026-11-20 CLIENT SETUP CHUNK 3
+Added tenant-scoped section loading and saving, questionnaire validation and
+draft resume. Configured Cognito email delivery to use a verified SES sender.
+Use docs/CLIENT_SETUP.md for the website proxy and release order.
+
 2026-11-20 CLIENT SETUP CHUNK 2
 Added Cognito managed login, operator invitations and one draft per coordinator.
 Added tenant-scoped progress endpoints and an entry and resume page on FastAPI.
