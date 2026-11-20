@@ -115,11 +115,11 @@ def test_applied_migrations_are_byte_identical_and_016_follows_015():
         assert hashlib.sha256(committed).hexdigest() == digest, name
         assert (MIGRATIONS / name).read_bytes().replace(b"\r\n", b"\n") == committed, name
     names = sorted(p.name for p in MIGRATIONS.glob("0*.sql"))
-    assert names[-8:] == ["015_staff_segment.sql", "016_listing_draft_turn_identity.sql",
+    assert names[-9:] == ["015_staff_segment.sql", "016_listing_draft_turn_identity.sql",
                           "017_staff_card.sql", "018_turn_replan.sql", "019_ai_recovery.sql",
                           "020_shown_price.sql", "021_onboarding_invites.sql",
-                          "022_onboarding_questionnaire.sql"]
-    assert all(b"\r" not in (MIGRATIONS / n).read_bytes() for n in names[-4:])
+                          "022_onboarding_questionnaire.sql", "023_onboarding_uploads.sql"]
+    assert all(b"\r" not in (MIGRATIONS / n).read_bytes() for n in names[-5:])
 
 
 def test_the_migration_adds_exactly_the_planned_constraints(inv, admin):

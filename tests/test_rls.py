@@ -254,7 +254,10 @@ def test_role_and_table_hardening(rls_db):
     audio = {"inbound_audio"}
     segments = {"staff_segment", "staff_segment_item"}
     cards = {"staff_card"}  # migration 017 (Task 9.2)
-    onboarding = {"onboarding_draft", "onboarding_invitation", "onboarding_membership", "onboarding_session"}
+    onboarding = {
+        "onboarding_draft", "onboarding_invitation", "onboarding_membership", "onboarding_session",
+        "onboarding_upload",
+    }
     assert {r[0] for r in rows} == (
         set(TABLES) | inventory | state | media | turns | audio | segments | cards | shared
         | onboarding | {"schema_migration"}

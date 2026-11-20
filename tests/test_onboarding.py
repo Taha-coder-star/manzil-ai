@@ -3,17 +3,21 @@ import hashlib
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from io import BytesIO
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
 import pytest
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from app import onboarding
 from app import onboarding_auth as auth
 from app import onboarding_invite as operator
 from app import onboarding_store as store
+from app import onboarding_uploads as uploads
 from app.web import app
 
 ORIGIN = "https://setup.example.test"
@@ -313,6 +317,107 @@ def test_questionnaire_saves_persists_and_keeps_agencies_isolated(portal, monkey
         resumed = another_device.get(f"{SETUP}/api/questionnaire").json()
         assert resumed["id"] == str(a) and resumed["current_step"] == 2
         assert resumed["questionnaire"] == {"1": complete}
+
+
+def test_private_upload_retries_validation_and_isolation(portal, monkeypatch):
+    admin, _, identities = portal
+    identities["pearl"] = (f"{POOL}:{uuid4()}", "pearl@example.test")
+    identities["cedar"] = (f"{POOL}:{uuid4()}", "cedar@example.test")
+    draft, pearl = invite(admin, identities["pearl"][1])
+    _, cedar = invite(admin, identities["cedar"][1])
+    monkeypatch.setenv("ONBOARDING_UPLOAD_BUCKET", "test-uploads")
+    monkeypatch.setenv("ONBOARDING_UPLOAD_AWS_PROFILE", "portal-only")
+    monkeypatch.setenv("S3_BUCKET", "test-active-media")
+    monkeypatch.setenv("S3_REGION", "us-east-1")
+    objects = {}
+    grants = []
+
+    class S3:
+        def generate_presigned_post(self, *, Bucket, Key, Fields, Conditions, ExpiresIn):
+            assert Bucket == "test-uploads"
+            assert ExpiresIn == 300
+            assert all({name: value} in Conditions for name, value in Fields.items())
+            grants.append(Conditions)
+            return {"url": "https://test-uploads.example.test", "fields": Fields | {"key": Key}}
+
+        def get_object(self, *, Bucket, Key):
+            assert Bucket == "test-uploads"
+            if Key not in objects:
+                raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+            data, mime = objects[Key]
+            return {"Body": BytesIO(data), "ContentLength": len(data), "ContentType": mime, "VersionId": "v1"}
+
+    class AWS:
+        def __init__(self, *, profile_name):
+            assert profile_name == "portal-only"
+
+        def client(self, service, *, region_name, config):
+            assert service == "s3" and region_name == "us-east-1"
+            assert config.signature_version == "s3v4"
+            return S3()
+
+    monkeypatch.setattr(uploads.boto3, "Session", AWS)
+    url = f"{SETUP}/api/drafts/{draft}/uploads"
+    upload_id = uuid4()
+    grant_url = f"{url}/{upload_id}/grant"
+    image = BytesIO()
+    Image.new("RGB", (2, 2)).save(image, format="PNG")
+    data = image.getvalue()
+    payload = {"kind": "photo", "filename": "front.png", "size_bytes": len(data),
+               "sha256": hashlib.sha256(data).hexdigest(), "property_reference": "P-102"}
+
+    with TestClient(app, base_url=ORIGIN) as first, TestClient(app, base_url=ORIGIN) as second:
+        assert finish(first, start(first, pearl), "pearl").status_code == 303
+        assert finish(second, start(second, cedar), "cedar").status_code == 303
+        assert second.get(url).status_code == 404
+        assert second.put(grant_url, json=payload, headers=HEADERS).status_code == 404
+        assert first.put(grant_url, json=payload).status_code == 403
+        assert first.put(grant_url, json=payload | {"property_reference": None}, headers=HEADERS).status_code == 422
+        assert not grants
+
+        first_grant = first.put(grant_url, json=payload, headers=HEADERS).json()
+        attempt = first_grant["file"]["attempt_id"]
+        assert first_grant["file"]["status"] == "pending"
+        assert first_grant["upload"]["fields"]["key"] == f"staged/{draft}/{upload_id}/{attempt}"
+        assert first_grant["upload"]["fields"]["x-amz-checksum-sha256"] == base64.b64encode(
+            hashlib.sha256(data).digest(),
+        ).decode()
+        assert ["content-length-range", len(data), len(data)] in grants[0]
+        old_completion = f"{url}/{upload_id}/attempts/{attempt}/complete"
+        assert second.post(old_completion, headers=HEADERS).status_code == 404
+        assert first.post(old_completion, headers=HEADERS).status_code == 409
+
+        retry = first.put(grant_url, json=payload, headers=HEADERS).json()
+        assert retry["file"]["attempt_id"] != attempt
+        assert first.post(old_completion, headers=HEADERS).status_code == 409
+        fields = retry["upload"]["fields"]
+        objects[fields["key"]] = (data, fields["Content-Type"])
+        completion = f"{url}/{upload_id}/attempts/{retry['file']['attempt_id']}/complete"
+        result = first.post(completion, headers=HEADERS).json()
+        assert result["status"] == "staged" and result["property_reference"] == "P-102"
+        assert first.post(completion, headers=HEADERS).json() == result
+        assert first.put(grant_url, json=payload, headers=HEADERS).json() == {"file": result, "upload": None}
+
+        invalid = b"fake PDF"
+        other_id = uuid4()
+        receipt = first.put(f"{url}/{other_id}/grant", json={
+            "kind": "brochure", "filename": "brochure.pdf", "size_bytes": len(invalid),
+            "sha256": hashlib.sha256(invalid).hexdigest(),
+        }, headers=HEADERS).json()
+        fields = receipt["upload"]["fields"]
+        objects[fields["key"]] = (invalid, fields["Content-Type"])
+        rejection = first.post(f"{url}/{other_id}/attempts/{receipt['file']['attempt_id']}/complete", headers=HEADERS)
+        assert rejection.status_code == 422 and "PDF" in rejection.json()["detail"]
+        files = {entry["id"]: entry for entry in first.get(url).json()["files"]}
+        assert files[str(upload_id)] == result
+        assert files[str(other_id)]["status"] == "rejected"
+
+    with store.connection(admin) as conn:
+        assert conn.execute("SELECT s3_version FROM onboarding_upload WHERE id = %s", (upload_id,)).fetchone() == {
+            "s3_version": "v1",
+        }
+        assert conn.execute("SELECT count(*) AS total FROM property_media").fetchone()["total"] == 0
+        assert conn.execute("SELECT count(*) AS total FROM property").fetchone()["total"] == 0
 
 
 def test_questionnaire_conditions_and_field_types():

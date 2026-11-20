@@ -37,7 +37,24 @@ python -m app.onboarding_invite --reissue DRAFT_UUID --private-link-file /path/t
 
 `/client-setup` remains the default destination while the API is released. After the website’s `/onboarding` route and `/client-setup` proxy are deployed and checked, set `ONBOARDING_QUESTIONNAIRE_ENABLED=true` in that environment. For Vercel, set `ONBOARDING_ORIGIN` and Cognito’s `PortalOrigin` to the same public website origin. Register exactly that origin plus `/client-setup/callback`. Vercel forwards `/client-setup` to FastAPI, including auth and draft API requests. This lets the browser use the same secure cookies throughout the flow.
 
+## Private uploads
+
+Apply `023_onboarding_uploads.sql` before releasing the API. Deploy [the upload bucket template](../deploy/onboarding-uploads.yml) in the `S3_REGION` configured for the web service. Set `PortalOrigin` to the exact public HTTPS portal origin and set `ONBOARDING_UPLOAD_BUCKET` to the template's `OnboardingUploadBucket` output. The bucket is private, encrypted and versioned. Its browser CORS rule allows uploads from that origin.
+
+Grant the portal's AWS credentials `s3:PutObject` and `s3:GetObject` for the configured bucket's `staged/*` objects, and `s3:ListBucket` on the bucket so verification can distinguish a missing upload from a permissions error. Scope those permissions to the portal runtime at deployment and verify the WhatsApp worker has no access to the staging bucket. The application requires a separate bucket from the live `S3_BUCKET` and keeps upload metadata exclusively in `onboarding_upload`. A later reviewer or importer must read the pinned object version with `s3:GetObjectVersion`.
+
+The existing Compose services use the same environment file. Keep staging permissions off shared credentials. If the web runtime shares its default credentials with the worker, provide a separate named AWS profile to the web container only and set `ONBOARDING_UPLOAD_AWS_PROFILE` in its service environment. The upload client uses that profile while live media uses its existing credentials.
+
+The portal accepts inventory as XLSX or CSV up to 10 MB, property photos as JPG, PNG or WebP up to 10 MB, logos in those image formats up to 5 MB, and PDF brochures up to 15 MB. Each photo needs the matching inventory reference. The portal checks file integrity and format before staging. Matching photo references against actual rows and validating inventory for import happen during activation.
+
+A grant lasts five minutes and binds one object key, type, size, and SHA-256 digest. If a transfer fails, retry from the inventory section or reselect the same file after reopening the draft. If the transfer succeeded but verification failed temporarily, use **Check upload**. Files with format errors can be replaced with a new upload. To pause new uploads, unset `ONBOARDING_UPLOAD_BUCKET` and restart the web service. Keep the database records and bucket versions available for recovery. Any cleanup must preserve the exact object versions recorded for staged files.
+
 ## Local results
+
+### Chunk 4
+
+- Five focused checks passed against disposable Postgres with simulated S3. They covered migration and row security, the upgrade from an existing draft, tenant isolation, retry, stale attempts, invalid file rejection, photo references, and staging without creating live inventory or media.
+- Ruff and the Vite production build passed. A Chrome smoke check at desktop and mobile widths covered failed transfer, retry, and the staged file in the final review with simulated storage. Full testing and staging verification with AWS are deferred to the release review.
 
 ### Chunk 3
 

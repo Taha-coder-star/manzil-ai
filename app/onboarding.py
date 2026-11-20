@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app import onboarding_auth as auth
 from app import onboarding_questionnaire as questions
 from app import onboarding_store as store
+from app import onboarding_uploads as uploads
 
 PATH = auth.PORTAL_PATH
 logger = logging.getLogger(__name__)
@@ -387,3 +388,79 @@ def save_section(draft_id: UUID, step: Annotated[int, Path(ge=1, le=questions.LA
                                     current_step) is None:
             raise HTTPException(409, "Draft progress changed. Reload your draft and try again.")
         return questionnaire_for_member(conn)
+
+
+def upload_storage_settings():
+    storage = uploads.config()
+    if storage is None:
+        raise HTTPException(503, "Private uploads are temporarily unavailable.")
+    return storage
+
+
+@router.get("/api/drafts/{draft_id}/uploads", response_model=uploads.FileList)
+def list_uploads(draft_id: UUID, request: Request, settings: SetupSettings):
+    with member_connection(request, settings) as conn:
+        if store.get_draft(conn, draft_id) is None:
+            raise HTTPException(404, "Draft not found")
+        return {"available": uploads.config() is not None, "files": uploads.list_files(conn, draft_id)}
+
+
+@router.put("/api/drafts/{draft_id}/uploads/{upload_id}/grant", response_model=uploads.UploadGrant)
+def grant_upload(draft_id: UUID, upload_id: UUID, upload: uploads.UploadRequest,
+                 request: Request, settings: SetupSettings):
+    require_origin(request, settings)
+    with member_connection(request, settings) as conn:
+        if store.get_draft(conn, draft_id) is None:
+            raise HTTPException(404, "Draft not found")
+        storage_settings = upload_storage_settings()
+        try:
+            media_type = uploads.validate_request(upload)
+            row = uploads.prepare_file(conn, draft_id, upload_id, upload, media_type, storage_settings.bucket)
+            if row is None:
+                raise HTTPException(409, "Choose the same file to retry, or add the new file separately.")
+            form = None if row["status"] == "staged" else uploads.StagingStorage(storage_settings).grant(row)
+        except uploads.InvalidFile as exc:
+            raise HTTPException(422, str(exc)) from None
+        except uploads.StorageUnavailable:
+            raise HTTPException(503, "Could not start the upload. Try again.") from None
+        return {"file": row, "upload": form}
+
+
+@router.post("/api/drafts/{draft_id}/uploads/{upload_id}/attempts/{attempt_id}/complete",
+             response_model=uploads.DraftFile)
+def complete_upload(draft_id: UUID, upload_id: UUID, attempt_id: UUID,
+                    request: Request, settings: SetupSettings):
+    require_origin(request, settings)
+    with member_connection(request, settings) as conn:
+        row = uploads.read_file(conn, draft_id, upload_id)
+    if row is None:
+        raise HTTPException(404, "File not found")
+    if row["attempt_id"] != attempt_id:
+        raise HTTPException(409, "A newer upload attempt is available. Refresh the file list and try again.")
+    if row["status"] == "staged":
+        return row
+    if row["status"] == "rejected":
+        raise HTTPException(422, row["validation_error"])
+
+    storage_settings = upload_storage_settings()
+    if row["bucket"] != storage_settings.bucket:
+        raise HTTPException(409, "Upload the file again to use the current staging bucket.")
+    version, error = None, None
+    try:
+        version = uploads.StagingStorage(storage_settings).verify(row)
+    except uploads.FileMissing:
+        raise HTTPException(409, "The file has not reached storage yet. Check again or reselect it to retry.") from None
+    except uploads.InvalidFile as exc:
+        error = str(exc)
+    except uploads.StorageUnavailable:
+        raise HTTPException(503, "Could not verify the file. Try again.") from None
+
+    with member_connection(request, settings) as conn:
+        stored = uploads.finish_file(conn, row, version=version, error=error)
+        if stored is None:
+            stored = uploads.read_file(conn, draft_id, upload_id)
+    if stored is None or stored["attempt_id"] != attempt_id or stored["status"] == "pending":
+        raise HTTPException(409, "A newer upload attempt is available. Refresh the file list and try again.")
+    if stored["status"] == "rejected":
+        raise HTTPException(422, stored["validation_error"])
+    return stored

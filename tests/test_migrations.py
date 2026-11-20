@@ -63,6 +63,7 @@ def test_apply_and_repeat(migration_database, migration_files):
         "onboarding_invitation",
         "onboarding_membership",
         "onboarding_session",
+        "onboarding_upload",
         "schema_migration",
     }
 
@@ -105,8 +106,8 @@ def test_modified_migration_rejected(
 
 def test_existing_draft_starts_with_empty_questionnaire(migration_database, migration_files):
     database_url, _ = migration_database
-    path = migration_files / "022_onboarding_questionnaire.sql"
-    pending = path.rename(path.with_suffix(".pending"))
+    later = [path for path in migration_files.glob("*.sql") if path.name[:3] >= "022"]
+    pending = [(path.rename(path.with_suffix(".pending")), path) for path in later]
     migrate.apply_migrations(database_url)
     with psycopg.connect(database_url) as conn:
         draft_id = conn.execute(
@@ -114,8 +115,9 @@ def test_existing_draft_starts_with_empty_questionnaire(migration_database, migr
             "VALUES ('Pearl Realty', 3, 2) RETURNING id",
         ).fetchone()[0]
 
-    pending.rename(path)
-    assert migrate.apply_migrations(database_url)[0] == 1
+    for hidden, path in pending:
+        hidden.rename(path)
+    assert migrate.apply_migrations(database_url)[0] == len(later)
     with psycopg.connect(database_url) as conn:
         assert conn.execute(
             "SELECT current_step, revision, questionnaire FROM onboarding_draft WHERE id = %s", (draft_id,),

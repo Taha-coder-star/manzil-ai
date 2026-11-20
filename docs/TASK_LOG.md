@@ -1,3 +1,9 @@
+2026-11-20 CLIENT SETUP CHUNK 4
+Added private S3 grants and file verification for the inventory section. Upload
+attempts and staged files are tenant-scoped. Files stay in the staging bucket
+and verified objects retain their version IDs. Focused Postgres checks covered
+retry, invalid files, tenant isolation and existing draft migration.
+
 2026-11-20 CLIENT SETUP CHUNK 3
 Added tenant-scoped section loading and saving, questionnaire validation and
 draft resume. Configured Cognito email delivery to use a verified SES sender.

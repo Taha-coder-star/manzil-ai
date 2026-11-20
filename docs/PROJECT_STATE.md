@@ -1,3 +1,10 @@
+2026-11-20 CLIENT SETUP CHUNK 4 PRIVATE UPLOADS
+Migration 023 adds tenant-scoped attachment staging and records the verified S3
+object version. The React inventory section can upload and retry files and
+associate photos with property references. The bucket template and staging
+configuration are documented in docs/CLIENT_SETUP.md. Live S3, full tests and
+repository publication are deferred to the release review.
+
 2026-11-20 CLIENT SETUP CHUNK 3 QUESTIONNAIRE
 Migration 022 adds questionnaire answers to existing drafts. The backend serves
 all five definitions and saves one section with an expected draft revision.
