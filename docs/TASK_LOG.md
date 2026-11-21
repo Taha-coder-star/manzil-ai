@@ -1,3 +1,8 @@
+2026-11-21 CLIENT SETUP CHUNK 8 VERIFIED ROUTING
+Added verified database sender routing, backfill and rollback, and live worker
+discovery for new routes. Assisted call verification preserves the pilot's test
+and launch gates. Manzil confirmed Embedded Signup is deferred for this release.
+
 2026-11-21 CLIENT SETUP CHUNK 7
 Added the homepage sign-in release flag and recorded per-agency pause. Rehearsed
 two fictional agencies with disposable Postgres and simulated providers. Added

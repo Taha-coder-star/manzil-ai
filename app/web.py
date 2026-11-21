@@ -10,7 +10,7 @@ from app import health, log_safety, onboarding, onboarding_activation_routes, we
 from app.config import load_settings
 from app.ingest import IngestError, ingest_events
 from app.privacy import render_privacy_page
-from app.routing import EnvSenderResolver, RoutingConfigError
+from app.routing import RoutingConfigError, SenderMap, configured_routes
 
 log_safety.install()
 logger = logging.getLogger(__name__)
@@ -106,7 +106,7 @@ async def webhook_receive(request: Request):
     try:
         if not settings.database_url:
             raise RoutingConfigError("DATABASE_URL is not set")
-        resolver = EnvSenderResolver.from_config(settings.webhook_sender_agencies)
+        resolver = SenderMap(await run_in_threadpool(configured_routes, settings))
         result = await run_in_threadpool(
             ingest_events, settings.database_url, resolver, events
         )

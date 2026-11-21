@@ -261,7 +261,7 @@ def test_role_and_table_hardening(rls_db):
     }
     assert {r[0] for r in rows} == (
         set(TABLES) | inventory | state | media | turns | audio | segments | cards | shared
-        | onboarding | {"schema_migration"}
+        | onboarding | {"schema_migration", "whatsapp_sender_route"}
     )
     for name, enabled, forced, owner in rows:
         assert owner != "manzil_app"

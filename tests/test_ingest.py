@@ -12,12 +12,15 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app import webhook
+from app import routing, webhook
+from app.config import load_settings
 from app.db import tenant_transaction
 from app.ingest import ingest_events
+from app.migrate_whatsapp_routes import migrate_routes
 from app.provision_agency import create_agency
 from app.routing import EnvSenderResolver
 from app.web import app
+from app.worker import Worker
 
 client = TestClient(app)
 
@@ -210,6 +213,64 @@ def test_two_senders_route_to_their_own_agency(ingest_db):
     conn = ingest_db["conn"]
     assert conn.execute("SELECT count(*) FROM inbound_event").fetchone() == (0,)
     assert conn.execute("SELECT count(*) FROM job").fetchone() == (0,)
+
+
+def test_database_cutover_preserves_legacy_routes_without_environment_fallback(ingest_db, monkeypatch):
+    a, b, conn = ingest_db["a"], ingest_db["b"], ingest_db["conn"]
+    raw = f"{PNID_A}={a},{PNID_B}={b}"
+    with pytest.raises(routing.RoutingConfigError, match="does not match"):
+        migrate_routes(conn, f"{PNID_A}={a},{PNID_B}={a}", apply=True)
+    assert routing.verified_routes(conn) == {}
+    assert migrate_routes(conn, raw) == 2
+    assert routing.verified_routes(conn) == {}
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), tenant_transaction(conn, b):
+        routing.register_sender(conn, a, PNID_A, "assisted")
+    assert migrate_routes(conn, raw, apply=True) == 2
+    assert migrate_routes(conn, raw, apply=True) == 2
+    assert migrate_routes(conn, raw, verify=True) == 2
+
+    unverified_sender = "100000000000003"
+    unverified = create_agency(conn, "Unverified Realty", "unverified-c", unverified_sender)
+    monkeypatch.setenv("WHATSAPP_SENDER_SOURCE", "database")
+    monkeypatch.setenv("WEBHOOK_SENDER_AGENCIES", f"{PNID_A}={b},{unverified_sender}={unverified}")
+    assert post(envelope(
+        change(PNID_A, messages=[message("wamid.DB_A")]),
+        change(PNID_B, messages=[message("wamid.DB_B")]),
+        change(unverified_sender, messages=[message("wamid.PENDING")]),
+    )).status_code == 200
+    assert [key for _, key, _ in ingest_db["rows"](a)[0]] == ["wa:msg:wamid.DB_A"]
+    assert [key for _, key, _ in ingest_db["rows"](b)[0]] == ["wa:msg:wamid.DB_B"]
+    assert ingest_db["rows"](unverified) == ([], [])
+
+    with tenant_transaction(conn, b):
+        conn.execute("UPDATE agency SET is_active = false")
+    assert post(envelope(change(PNID_B, messages=[message("wamid.PAUSED")]))).status_code == 200
+    assert [key for _, key, _ in ingest_db["rows"](b)[0]] == ["wa:msg:wamid.DB_B"]
+
+    monkeypatch.setenv("WHATSAPP_SENDER_SOURCE", "environment")
+    monkeypatch.setenv("WEBHOOK_SENDER_AGENCIES", raw)
+    assert post(envelope(change(PNID_A, messages=[message("wamid.ROLLBACK")]))).status_code == 200
+    assert [key for _, key, _ in ingest_db["rows"](a)[0]] == ["wa:msg:wamid.DB_A", "wa:msg:wamid.ROLLBACK"]
+
+
+def test_database_worker_discovers_newly_verified_agency(ingest_db, monkeypatch):
+    a, conn = ingest_db["a"], ingest_db["conn"]
+    assert post(envelope(change(PNID_A, messages=[message("wamid.NEW_ROUTE")]))).status_code == 200
+    monkeypatch.setenv("WHATSAPP_SENDER_SOURCE", "database")
+    settings = load_settings()
+    jobs = []
+    worker = Worker(
+        settings.database_url, [], {"process_message": lambda connection, job: jobs.append(job.agency_id)},
+        threading.Event(), discover_agencies=lambda connection: routing.configured_routes(settings, connection).values(),
+    )
+    try:
+        assert not worker.run_once()
+        assert migrate_routes(conn, f"{PNID_A}={a}", apply=True) == 1
+        worker._next_discovery = 0
+        assert worker.run_once()
+        assert jobs == [a]
+    finally:
+        worker.close()
 
 
 def test_unknown_sender_is_dropped_not_defaulted(ingest_db):

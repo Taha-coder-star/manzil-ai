@@ -1,8 +1,7 @@
 """Worker runtime (Task 3.1): claims and runs queued jobs.
 
-Tenant discovery uses the same trusted sender configuration as the webhook
-(WEBHOOK_SENDER_AGENCIES), so the worker needs no RLS exception: every query
-runs inside tenant_transaction for one configured agency. Agencies are polled
+Tenant discovery uses the same verified directory as the webhook in database
+mode. Work runs inside tenant_transaction for one configured agency. Agencies are polled
 round-robin. Each thread owns one connection; a job's conversation lock lives
 on that connection while the handler runs.
 
@@ -19,6 +18,7 @@ import signal
 import socket
 import threading
 import time
+from uuid import UUID
 
 import psycopg
 from psycopg.pq import TransactionStatus
@@ -26,13 +26,14 @@ from psycopg.pq import TransactionStatus
 from app import gazetteer, orchestrator, queue, requirements, turn_engine, whatsapp
 from app.config import ConfigurationError, load_settings
 from app.handlers import make_handlers
-from app.routing import RoutingConfigError, parse_sender_agencies
+from app.routing import RoutingConfigError, configured_routes, sender_source
 
 logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_SECONDS = 5
 POLL_SECONDS = 1.0
 REAP_EVERY_SECONDS = 30
+DISCOVERY_SECONDS = 10
 MAX_RECONNECT_DELAY_SECONDS = 30
 CONFIGURATION_EXIT_CODE = 78  # EX_CONFIG (sysexits.h)
 
@@ -76,7 +77,7 @@ class Worker:
     def __init__(
         self, database_url, agency_ids, handlers, stop, *, name="worker-1",
         lease_seconds=queue.DEFAULT_LEASE_SECONDS, poll_seconds=POLL_SECONDS,
-        reap_every_seconds=REAP_EVERY_SECONDS, backoff=queue.backoff_seconds,
+        reap_every_seconds=REAP_EVERY_SECONDS, backoff=queue.backoff_seconds, discover_agencies=None,
     ):
         self.database_url = database_url
         self.agency_ids = list(dict.fromkeys(agency_ids))
@@ -90,6 +91,8 @@ class Worker:
         self.conn = None
         self._next_agency = 0
         self._next_reap = 0.0
+        self._next_discovery = 0.0
+        self.discover_agencies = discover_agencies
 
     def connect(self):
         if self.conn is None or self.conn.closed:
@@ -106,7 +109,12 @@ class Worker:
     def run_once(self):
         """Reap if due, then run at most one job. Returns True if a job ran."""
         conn = self.connect()
-        if time.monotonic() >= self._next_reap:
+        now = time.monotonic()
+        if self.discover_agencies and now >= self._next_discovery:
+            self.agency_ids = list(dict.fromkeys(self.discover_agencies(conn)))
+            self._next_agency %= max(1, len(self.agency_ids))
+            self._next_discovery = now + DISCOVERY_SECONDS
+        if now >= self._next_reap:
             for agency_id in self.agency_ids:
                 queue.reap_expired(conn, agency_id)
             self._next_reap = time.monotonic() + self.reap_every_seconds
@@ -183,14 +191,20 @@ def run():
     signal.signal(signal.SIGINT, request_shutdown)
 
     settings = load_settings()
+    discover = None
     try:
-        agency_ids = list(parse_sender_agencies(settings.webhook_sender_agencies).values())
+        if not settings.database_url:
+            raise RoutingConfigError("DATABASE_URL is not set")
+        agency_ids = list(configured_routes(settings).values())
+        if sender_source(settings) == "database":
+            def discover(conn):
+                return configured_routes(settings, conn).values()
     except RoutingConfigError as exc:
         agency_ids = None
         logger.error("Worker idle: %s", exc)
-    if agency_ids is not None and not settings.database_url:
-        agency_ids = None
-        logger.error("Worker idle: DATABASE_URL is not set")
+    except psycopg.Error:
+        logger.error("Worker could not load the verified WhatsApp directory")
+        raise SystemExit(CONFIGURATION_EXIT_CODE) from None
     if agency_ids is None:
         # Idle rather than crash-loop, so the container stays up for inspection.
         stop.wait()
@@ -208,7 +222,7 @@ def run():
                  if settings.ai_provider == "gemini" else None)
         handlers = make_handlers(
             settings, requirements=requirements.RequirementService(cache) if cache else None)
-        check_schema(settings.database_url, agency_ids[0],
+        check_schema(settings.database_url, agency_ids[0] if agency_ids else UUID(int=0),
                      ai=settings.ai_provider == "gemini",
                      stt=getattr(settings, "stt_provider", "off") != "off")
         if cache is not None:
@@ -220,7 +234,7 @@ def run():
         logger.error("Worker not started: %s", exc)
         raise SystemExit(CONFIGURATION_EXIT_CODE) from None
     workers = [
-        Worker(settings.database_url, agency_ids, handlers, stop, name=f"worker-{i + 1}")
+        Worker(settings.database_url, agency_ids, handlers, stop, name=f"worker-{i + 1}", discover_agencies=discover)
         for i in range(settings.worker_concurrency)
     ]
     threads = [threading.Thread(target=w.run, name=f"worker-{i + 1}") for i, w in enumerate(workers)]

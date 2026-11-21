@@ -53,6 +53,7 @@ def view(conn, draft_id, submission):
         ]}
     return {
         "revision": current["revision"] if current else 0,
+        "sender_source": load_settings().whatsapp_sender_source,
         "inventory_files": [{key: file[key] for key in ("id", "filename")}
                             for file in submission["snapshot"]["files"] if file["kind"] == "inventory"],
         "preview": preview,
@@ -192,10 +193,10 @@ def _agency(conn, row, *, require_route=False):
         raise ActivationError("The prepared agency no longer owns this Meta sender.")
     if require_route:
         try:
-            resolver = routing.EnvSenderResolver.from_config(load_settings().webhook_sender_agencies)
+            mapping = routing.configured_routes(load_settings(), conn)
         except routing.RoutingConfigError:
             raise ActivationError("Configure the WhatsApp sender routing before continuing.") from None
-        if resolver.resolve(row["phone_number_id"]) != row["agency_id"]:
+        if mapping.get(row["phone_number_id"]) != row["agency_id"]:
             raise ActivationError("Configure the WhatsApp sender to route to this prepared agency before continuing.")
     if agency["is_active"]:
         raise ActivationError("This agency already has active WhatsApp routing.")
@@ -277,7 +278,12 @@ def import_inventory(conn, row, snapshot, reviewer):
 def verify_call(conn, row, reviewer, note):
     if not row["imported_at"]:
         raise ActivationError("Import the approved inventory before the WhatsApp call.")
-    _agency(conn, row, require_route=True)
+    try:
+        source = routing.sender_source(load_settings())
+        _agency(conn, row, require_route=source == "environment")
+        routing.register_sender(conn, row["agency_id"], row["phone_number_id"], "assisted")
+    except routing.RoutingConfigError:
+        raise ActivationError("The WhatsApp sender could not be registered for this agency.") from None
     conn.execute(
         """
         INSERT INTO onboarding_test_window (agency_id, customer_number, broker_number, started_at, expires_at)

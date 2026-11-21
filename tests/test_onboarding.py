@@ -723,16 +723,19 @@ UNSELECTED,CLF,plot,sale,active,1000000,100,sq_yd,,
         assert conn.execute("SELECT count(*) AS n FROM property_media WHERE agency_id = %s", (agency,)).fetchone()["n"] == 1
 
 
-def test_two_agency_pilot_rehearsal(portal, monkeypatch):
+@pytest.mark.parametrize("sender_source", ["environment", "database"])
+def test_two_agency_pilot_rehearsal(portal, monkeypatch, sender_source):
     admin, runtime, identities = portal
     flags = {
         "ONBOARDING_REVIEW_ENABLED": "true", "ONBOARDING_REVIEWER_EMAILS": "reviewer@example.test",
         "ONBOARDING_ACTIVATION_ENABLED": "true", "ONBOARDING_UPLOAD_BUCKET": "fixture-staging",
         "S3_REGION": "us-east-1", "META_APP_SECRET": "fixture-pilot-key",
+        "WHATSAPP_SENDER_SOURCE": sender_source,
     }
     for key, value in flags.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("ONBOARDING_UPLOAD_AWS_PROFILE", raising=False)
+    monkeypatch.delenv("WEBHOOK_SENDER_AGENCIES", raising=False)
     for name in ("pearl", "cedar", "reviewer"):
         identities[name] = (f"{POOL}:{uuid4()}", f"{name}@example.test")
     objects, delivered, routes = {}, [], {}
@@ -839,7 +842,8 @@ def test_two_agency_pilot_rehearsal(portal, monkeypatch):
                             broker_number=broker, broker_name="Fictional Broker")["agency_id"]
             action("import", 3)
             routes[sender] = agency
-            monkeypatch.setenv("WEBHOOK_SENDER_AGENCIES", ",".join(f"{key}={value}" for key, value in routes.items()))
+            if sender_source == "environment":
+                monkeypatch.setenv("WEBHOOK_SENDER_AGENCIES", ",".join(f"{key}={value}" for key, value in routes.items()))
             action("verify_call", 4, note="Verified on the simulated setup call")
             for revision, (step, number) in enumerate((("customer", customer), ("broker", broker)), 5):
                 deliver(client, sender, number)

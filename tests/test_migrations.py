@@ -69,6 +69,7 @@ def test_apply_and_repeat(migration_database, migration_files):
         "onboarding_activation",
         "onboarding_activation_event",
         "onboarding_test_window",
+        "whatsapp_sender_route",
         "schema_migration",
     }
 

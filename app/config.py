@@ -37,6 +37,7 @@ class Settings:
     stt_provider: str = "off"
     elevenlabs_api_key: str | None = field(default=None, repr=False)
     stt_fallback: str | None = None
+    whatsapp_sender_source: str = "environment"
 
 
 AI_PROVIDERS = ("stub", "gemini")
@@ -158,4 +159,5 @@ def load_settings():
         stt_provider=(_optional("STT_PROVIDER") or "off").lower(),
         elevenlabs_api_key=_optional("ELEVENLABS_API_KEY"),
         stt_fallback=(_optional("STT_FALLBACK") or "").lower() or None,
+        whatsapp_sender_source=(_optional("WHATSAPP_SENDER_SOURCE") or "environment").lower(),
     )

@@ -1,3 +1,12 @@
+2026-11-21 CLIENT SETUP CHUNK 8 VERIFIED ROUTING
+Migration 027 adds the verified sender directory. The migration command checks
+existing environment ownership before copying routes. Database mode uses the
+directory for signed webhook resolution and dynamic worker discovery. Assisted
+verification registers routes while preserving launch approval. Follow
+docs/WHATSAPP_ROUTING.md after the pilot. Live cutover needs pilot sign-off and
+approved staging access. Manzil confirmed Embedded Signup is unavailable for
+this release. Keep assisted setup.
+
 2026-11-21 CLIENT SETUP CHUNK 7 PILOT PREPARATION
 Migration 026 records per-agency pauses. Signed inbound routing, worker claims
 and outbound dispatch honor the pause. The homepage client sign-in link is

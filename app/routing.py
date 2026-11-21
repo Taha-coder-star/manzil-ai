@@ -1,15 +1,17 @@
 """Trusted sender-to-agency routing (Task 2.4).
 
 The tenant comes only from the receiving business phone_number_id of an
-authenticated webhook, never from message content. The demo resolves it from
-private configuration; a database or platform resolver can replace
-EnvSenderResolver later without changing the ingest pipeline.
+authenticated webhook, never from message content. The verified directory
+resolves senders after cutover. Environment mode serves the migration rollback.
 """
 
 import enum
 import os
 from typing import Protocol
 from uuid import UUID
+
+import psycopg
+from psycopg.rows import tuple_row
 
 
 class RoutingConfigError(Exception):
@@ -41,16 +43,55 @@ def parse_sender_agencies(raw):
     return mapping
 
 
-class EnvSenderResolver:
+class SenderMap:
     def __init__(self, mapping):
         self._mapping = dict(mapping)
 
+    def resolve(self, phone_number_id):
+        return self._mapping.get(phone_number_id)
+
+
+class EnvSenderResolver(SenderMap):
     @classmethod
     def from_config(cls, raw):
         return cls(parse_sender_agencies(raw))
 
-    def resolve(self, phone_number_id):
-        return self._mapping.get(phone_number_id)
+
+def sender_source(settings):
+    source = getattr(settings, "whatsapp_sender_source", "environment")
+    if source not in {"environment", "database"}:
+        raise RoutingConfigError("WHATSAPP_SENDER_SOURCE must be environment or database")
+    return source
+
+
+def verified_routes(conn):
+    with conn.cursor(row_factory=tuple_row) as cur:
+        cur.execute("SELECT phone_number_id, agency_id FROM whatsapp_sender_route ORDER BY phone_number_id")
+        return dict(cur.fetchall())
+
+
+def configured_routes(settings, conn=None):
+    if sender_source(settings) == "environment":
+        return parse_sender_agencies(settings.webhook_sender_agencies)
+    if conn is not None:
+        return verified_routes(conn)
+    with psycopg.connect(settings.database_url, autocommit=True, connect_timeout=5) as connection:
+        return verified_routes(connection)
+
+
+def register_sender(conn, agency_id, phone_number_id, source):
+    """In the already authorized agency transaction, record the verified sender."""
+    conn.execute(
+        """
+        INSERT INTO whatsapp_sender_route (agency_id, phone_number_id, source)
+        VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
+        """, (agency_id, phone_number_id, source),
+    )
+    with conn.cursor(row_factory=tuple_row) as cur:
+        cur.execute("SELECT 1 FROM whatsapp_sender_route WHERE phone_number_id = %s AND agency_id = %s",
+                    (phone_number_id, agency_id))
+        if cur.fetchone() is None:
+            raise RoutingConfigError("A different agency owns this sender registration")
 
 
 class AgencyCheck(enum.Enum):
