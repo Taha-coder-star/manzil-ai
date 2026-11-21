@@ -7,14 +7,18 @@ duplicate deliveries no-ops without a check-then-insert race.
 """
 
 import logging
-import os
 from dataclasses import dataclass
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from app.db import tenant_transaction
-from app.routing import AgencyCheck, RoutingConfigError, verify_agency
+from app.routing import (
+    AgencyCheck,
+    RoutingConfigError,
+    test_participants,
+    verify_agency,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,17 +77,8 @@ def store_event(conn, agency_id, event):
     return events == 1
 
 
-def _test_messages(conn, agency_id, events):
-    if os.environ.get("ONBOARDING_ACTIVATION_ENABLED") != "true":
-        return ()
-    window = conn.execute(
-        """
-        SELECT customer_number, broker_number FROM onboarding_test_window
-        WHERE agency_id = %s AND started_at <= statement_timestamp() AND expires_at > statement_timestamp()
-        """, (agency_id,),
-    ).fetchone()
-    if window is None:
-        return ()
+def _test_messages(conn, events):
+    window = test_participants(conn)
     return [event for event in events if event.event_type == "message"
             and event.payload["message"].get("from") in window
             and event.payload["message"].get("type") in {"text", "interactive", "button"}]
@@ -98,7 +93,7 @@ def _ingest_group(database_url, agency_id, phone_number_id, events, result):
         if check is AgencyCheck.MISMATCH:
             raise RoutingConfigError("Configured agency does not own this sender")
         if check is AgencyCheck.INACTIVE:
-            accepted = _test_messages(conn, agency_id, events)
+            accepted = _test_messages(conn, events)
             result.inactive_agency += len(events) - len(accepted)
             events = accepted
         for event in events:

@@ -498,14 +498,17 @@ def review_detail(conn, row):
     if submitted is None:
         raise HTTPException(404, "Submission not found")
     snapshot = submitted["snapshot"]
+    state = review.state(conn, row, enabled=True, staff=True)
     return {
         "id": row["id"], "revision": row["revision"], "agency_name": snapshot["agency_name"],
-        "activation_available": activation.enabled() and row["review_status"] == "approved",
+        "activation_available": (activation.enabled() and row["review_status"] == "approved")
+        or state["status"] in {"live", "paused"},
+        "file_download_available": activation.enabled() and row["review_status"] == "approved",
         "owner": snapshot["owner"], "submitted_at": submitted["occurred_at"],
         "questionnaire": snapshot["questionnaire"], "sections": questions.SECTIONS,
         "files": [{name: file[name] for name in ("id", "kind", "filename", "size_bytes", "property_reference")}
                   for file in snapshot["files"]],
-        "review": review.state(conn, row, enabled=True, staff=True),
+        "review": state,
     }
 
 

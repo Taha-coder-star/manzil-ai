@@ -4,25 +4,28 @@ import hmac
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import timedelta
 from io import BytesIO
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
+import psycopg
 import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from PIL import Image
 from psycopg.types.json import Jsonb
 
-from app import onboarding
+from app import onboarding, outbound, queue, whatsapp
 from app import onboarding_activation as activation
 from app import onboarding_auth as auth
 from app import onboarding_invite as operator
 from app import onboarding_questionnaire as questions
 from app import onboarding_store as store
 from app import onboarding_uploads as uploads
+from app.db import tenant_transaction
 from app.web import app
 
 ORIGIN = "https://setup.example.test"
@@ -76,6 +79,31 @@ def start(client, token=None):
 
 def finish(client, state, code):
     return client.get(f"{SETUP}/callback", params={"state": state, "code": code}, follow_redirects=False)
+
+
+def complete_questionnaire(client, draft_id, *, sharing="None"):
+    answers_by_step = {}
+    for section in questions.SECTIONS:
+        step, answers = section["id"], {}
+        for field in section["fields"]:
+            if not field["required"] or not questions.applies(field, answers) or field["type"] == "verified_email":
+                continue
+            kind = field["type"]
+            answers[field["key"]] = {
+                "select": field.get("options", [""])[0],
+                "checkboxes": field.get("options", [])[:1],
+                "phone": "+92 300 0000000",
+                "whatsapp_number": "+92 300 0000000",
+                "roster": [{"name": "Test", "phone": "+92 300 0000000", "role": "Broker", "coverage": "Test"}],
+            }.get(kind, "Test answer")
+        if step == 4:
+            answers["inventory.sharing_restrictions"] = sharing
+        answers_by_step[step] = answers
+        response = client.put(f"{SETUP}/api/drafts/{draft_id}/questionnaire/{step}", json={
+            "answers": answers, "expected_revision": step - 1, "advance": True,
+        }, headers=HEADERS)
+        assert response.status_code == 200, response.json()
+    return answers_by_step
 
 
 def test_setup_is_disabled_by_default(monkeypatch):
@@ -466,25 +494,7 @@ def test_review_round_trip_is_idempotent_and_scoped(portal, monkeypatch):
         assert other.post(f"{url}/submit", headers=HEADERS, json={"expected_revision": 0}).status_code == 404
         assert client.post(f"{url}/submit", headers=HEADERS, json={"expected_revision": 0}).status_code == 422
 
-        answers_by_step = {}
-        for section in questions.SECTIONS:
-            step, answers = section["id"], {}
-            for field in section["fields"]:
-                if not field["required"] or not questions.applies(field, answers) or field["type"] == "verified_email":
-                    continue
-                kind = field["type"]
-                answers[field["key"]] = {
-                    "select": field.get("options", [""])[0],
-                    "checkboxes": field.get("options", [])[:1],
-                    "phone": "+92 300 0000000",
-                    "whatsapp_number": "+92 300 0000000",
-                    "roster": [{"name": "Test", "phone": "+92 300 0000000", "role": "Broker", "coverage": "Test"}],
-                }.get(kind, "Test answer")
-            answers_by_step[step] = answers
-            response = client.put(f"{url}/questionnaire/{step}", json={
-                "answers": answers, "expected_revision": step - 1, "advance": True,
-            }, headers=HEADERS)
-            assert response.status_code == 200, response.json()
+        answers_by_step = complete_questionnaire(client, draft_id)
 
         with ThreadPoolExecutor(max_workers=2) as threads:
             responses = list(threads.map(lambda _: client.post(f"{url}/submit", headers=HEADERS, json={
@@ -711,6 +721,168 @@ UNSELECTED,CLF,plot,sale,active,1000000,100,sq_yd,,
         assert conn.execute("SELECT is_active FROM agency WHERE id = %s", (agency,)).fetchone() == {"is_active": True}
         assert conn.execute("SELECT 1 FROM onboarding_test_window WHERE agency_id = %s", (agency,)).fetchone() is None
         assert conn.execute("SELECT count(*) AS n FROM property_media WHERE agency_id = %s", (agency,)).fetchone()["n"] == 1
+
+
+def test_two_agency_pilot_rehearsal(portal, monkeypatch):
+    admin, runtime, identities = portal
+    flags = {
+        "ONBOARDING_REVIEW_ENABLED": "true", "ONBOARDING_REVIEWER_EMAILS": "reviewer@example.test",
+        "ONBOARDING_ACTIVATION_ENABLED": "true", "ONBOARDING_UPLOAD_BUCKET": "fixture-staging",
+        "S3_REGION": "us-east-1", "META_APP_SECRET": "fixture-pilot-key",
+    }
+    for key, value in flags.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("ONBOARDING_UPLOAD_AWS_PROFILE", raising=False)
+    for name in ("pearl", "cedar", "reviewer"):
+        identities[name] = (f"{POOL}:{uuid4()}", f"{name}@example.test")
+    objects, delivered, routes = {}, [], {}
+
+    class Staging:
+        def generate_presigned_post(self, *, Bucket, Key, Fields, Conditions, ExpiresIn):
+            assert Bucket == "fixture-staging"
+            return {"url": "https://storage.example.test", "fields": Fields | {"key": Key}}
+
+        def get_object(self, *, Bucket, Key, VersionId=None):
+            assert Bucket == "fixture-staging" and VersionId in {None, "v1"}
+            data, content_type = objects[Key]
+            return {"Body": BytesIO(data), "ContentLength": len(data), "ContentType": content_type, "VersionId": "v1"}
+
+    class WhatsApp:
+        def send(self, recipient, payload, *, reply_to=None):
+            delivered.append(recipient)
+            return f"wamid.{uuid4()}"
+
+    monkeypatch.setattr(uploads.boto3, "client", lambda *args, **kwargs: Staging())
+    with store.connection(admin) as conn:
+        city = conn.execute("INSERT INTO location (level, name, city_code) VALUES ('city', 'Karachi', 'KHI') "
+                            "RETURNING id").fetchone()["id"]
+        place = conn.execute("INSERT INTO location (level, parent_id, parent_level, name, code) "
+                             "VALUES ('area', %s, 'city', 'Clifton', 'CLF') RETURNING id", (city,)).fetchone()["id"]
+        conn.execute("INSERT INTO location_alias (location_id, alias) VALUES (%s, 'Clifton')", (place,))
+
+    def deliver(client, sender, number):
+        event = {"object": "whatsapp_business_account", "entry": [{"changes": [{"field": "messages", "value": {
+            "metadata": {"phone_number_id": sender}, "messages": [
+                {"id": f"wamid.{uuid4()}", "from": number, "type": "text", "text": {"body": "Pilot test"}},
+            ],
+        }}]}]}
+        body = json.dumps(event).encode()
+        signature = "sha256=" + hmac.new(b"fixture-pilot-key", body, hashlib.sha256).hexdigest()
+        assert client.post("/webhook", content=body, headers={"X-Hub-Signature-256": signature}).status_code == 200
+
+    def simulate_reply(agency, number, key):
+        with store.connection(admin) as conn:
+            conn.execute("UPDATE job SET status = 'succeeded', completed_at = now() "
+                         "WHERE agency_id = %s AND conversation_key = %s", (agency, number))
+            conversation = conn.execute(
+                """
+                INSERT INTO conversation (agency_id, customer_wa_id, last_customer_message_at)
+                VALUES (%s, %s, now()) ON CONFLICT (agency_id, customer_wa_id)
+                DO UPDATE SET last_customer_message_at = now() RETURNING id
+                """, (agency, number),
+            ).fetchone()["id"]
+        with psycopg.connect(runtime, autocommit=True) as conn:
+            return outbound.send_message(conn, WhatsApp(), agency, conversation, number, whatsapp.text("Test reply"), key)
+
+    with ExitStack() as session:
+        team, pearl, cedar = [session.enter_context(TestClient(app, base_url=ORIGIN)) for _ in range(3)]
+        state = state_from(team.get(f"{SETUP}/review/sign-in", follow_redirects=False).headers["location"])
+        assert finish(team, state, "reviewer").status_code == 303
+        queue_url = f"{SETUP}/api/review/queue"
+        agencies = []
+        for index, (name, client) in enumerate((("pearl", pearl), ("cedar", cedar)), 1):
+            draft, token = invite(admin, identities[name][1], name=f"{name.title()} Test Realty")
+            assert finish(client, start(client, token), name).status_code == 303
+            url = f"{SETUP}/api/drafts/{draft}"
+            answers = complete_questionnaire(client, draft)
+            file_id = str(uuid4())
+            inventory = (b"property_reference,area,property_type,purpose,status,price_pkr,size,size_unit\n"
+                         b"P-102,CLF,plot,sale,active,1000000,100,sq_yd\n")
+            grant = client.put(f"{url}/uploads/{file_id}/grant", headers=HEADERS, json={
+                "kind": "inventory", "filename": "inventory.csv", "size_bytes": len(inventory),
+                "sha256": hashlib.sha256(inventory).hexdigest(),
+            }).json()
+            fields = grant["upload"]["fields"]
+            objects[fields["key"]] = (inventory, fields["Content-Type"])
+            attempt = grant["file"]["attempt_id"]
+            assert client.post(f"{url}/uploads/{file_id}/attempts/{attempt}/complete", headers=HEADERS).status_code == 200
+            receipt = client.post(f"{url}/submit", headers=HEADERS, json={"expected_revision": 5}).json()
+            detail = f"{queue_url}/{draft}"
+            if index == 1:
+                decision = team.post(detail, headers=HEADERS, json={
+                    "action": "return", "section": 2, "note": "Confirm verification contact", "expected_revision": 6,
+                })
+                assert decision.status_code == 200, decision.json()
+                updated = client.put(f"{url}/questionnaire/2", headers=HEADERS, json={
+                    "answers": answers[2] | {"whatsapp.verification_contact": "Updated test contact"},
+                    "expected_revision": 7, "advance": True,
+                })
+                assert updated.status_code == 200
+                receipt = client.post(f"{url}/submit", headers=HEADERS, json={"expected_revision": 8}).json()
+            assert team.post(detail, headers=HEADERS, json={
+                "action": "approve", "expected_revision": receipt["revision"],
+            }).status_code == 200
+            path = f"{detail}/activation"
+
+            def action(name, revision, *, endpoint=path, **values):
+                response = team.post(endpoint, headers=HEADERS, json={
+                    "expected_revision": revision, "action": name, **values,
+                })
+                assert response.status_code == 200, response.json()
+                return response.json()
+
+            preview = action("preview", 0, file_id=file_id)["preview"]
+            action("approve", 1, preview_id=preview["id"], row_numbers=[2], note="Checked inventory and sharing")
+            sender = f"7700000000{index}"
+            customer, broker = f"155501001{index}1", f"155501001{index}2"
+            agency = action("prepare", 2, phone_number_id=sender, customer_number=customer,
+                            broker_number=broker, broker_name="Fictional Broker")["agency_id"]
+            action("import", 3)
+            routes[sender] = agency
+            monkeypatch.setenv("WEBHOOK_SENDER_AGENCIES", ",".join(f"{key}={value}" for key, value in routes.items()))
+            action("verify_call", 4, note="Verified on the simulated setup call")
+            for revision, (step, number) in enumerate((("customer", customer), ("broker", broker)), 5):
+                deliver(client, sender, number)
+                assert simulate_reply(agency, number, f"check-{step}").status == "sent"
+                action(step, revision, note="Observed the simulated exchange")
+            action("launch", 7, signed_off=True, note="Fictional agency approved launch")
+            agencies.append((draft, path, agency, sender, customer))
+            assert client.get(f"{SETUP}/api/questionnaire").json()["review"]["status"] == "live"
+
+        first, second = agencies
+        with psycopg.connect(runtime, autocommit=True) as conn:
+            for agency in (first[2], second[2]):
+                with tenant_transaction(conn, agency):
+                    queue.enqueue_job(conn, "pilot_probe", "hold-work")
+        assert cedar.get(f"{SETUP}/api/drafts/{first[0]}/uploads").status_code == 404
+        assert pearl.get(f"{SETUP}/api/drafts/{second[0]}").status_code == 404
+        pause = {"action": "pause", "expected_revision": 8, "signed_off": True, "note": "Pilot pause drill"}
+        monkeypatch.setenv("ONBOARDING_ACTIVATION_ENABLED", "false")
+        assert team.post(first[1], headers=HEADERS, json=pause | {"signed_off": False}).status_code == 422
+        pause_result = team.post(first[1], headers=HEADERS, json=pause)
+        assert pause_result.status_code == 200, pause_result.json()
+        receipt = team.post(first[1], headers=HEADERS, json=pause).json()
+        assert receipt["paused_at"] == pause_result.json()["paused_at"]
+        assert [item["action"] for item in receipt["history"]].count("paused") == 1
+        assert pearl.get(f"{SETUP}/api/questionnaire").json()["review"]["status"] == "paused"
+        assert cedar.get(f"{SETUP}/api/questionnaire").json()["review"]["status"] == "live"
+        monkeypatch.setenv("ONBOARDING_ACTIVATION_ENABLED", "true")
+        with psycopg.connect(runtime, autocommit=True) as conn:
+            assert queue.claim_job(conn, first[2], ["pilot_probe"], "rehearsal") is None
+            claimed = queue.claim_job(conn, second[2], ["pilot_probe"], "rehearsal")
+            assert str(claimed.agency_id) == second[2]
+            queue.finish_job(conn, claimed, "rehearsal")
+        for _, _, agency, sender, number in agencies:
+            deliver(team, sender, number)
+        assert simulate_reply(first[2], first[4], "pause-check").status == "cancelled"
+        assert simulate_reply(second[2], second[4], "pause-check").status == "sent"
+        assert delivered == [first[4], "15550100112", second[4], "15550100122", second[4]]
+
+    with store.connection(admin) as conn:
+        assert conn.execute("SELECT count(*) AS total FROM inbound_event WHERE agency_id = %s",
+                            (first[2],)).fetchone()["total"] == 2
+        assert conn.execute("SELECT count(*) AS total FROM inbound_event WHERE agency_id = %s",
+                            (second[2],)).fetchone()["total"] == 3
 
 
 def test_questionnaire_conditions_and_field_types():

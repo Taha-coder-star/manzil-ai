@@ -58,7 +58,7 @@ def view(conn, draft_id, submission):
         "preview": preview,
         **{key: active.get(key) for key in (
             "approval", "agency_id", "phone_number_id", "customer_number", "broker_number",
-            "imported_at", "verified_at", "customer_passed_at", "broker_passed_at", "live_at",
+            "imported_at", "verified_at", "customer_passed_at", "broker_passed_at", "live_at", "paused_at",
         )},
         "test_expires_at": window["expires_at"] if window else None,
         "history": history,
@@ -340,3 +340,21 @@ def launch(conn, row, reviewer, note):
     _write(conn, "UPDATE onboarding_activation SET live_at = statement_timestamp(), revision = revision + 1 WHERE draft_id = %s",
            (row["draft_id"],))
     _record(conn, row["draft_id"], "went_live", reviewer, note)
+
+
+def pause(conn, row, reviewer, note):
+    _agency_scope(conn, row["agency_id"])
+    _write(conn, """
+        UPDATE agency SET is_active = false, updated_at = statement_timestamp()
+        WHERE id = %s AND meta_phone_number_id = %s
+        """, (row["agency_id"], row["phone_number_id"]))
+    conn.execute("DELETE FROM onboarding_test_window WHERE agency_id = %s", (row["agency_id"],))
+    cancelled = conn.execute(
+        """
+        UPDATE outbound_message SET status = 'cancelled', last_error_code = 'agency_inactive'
+        WHERE agency_id = %s AND status = 'pending'
+        """, (row["agency_id"],),
+    ).rowcount
+    _write(conn, "UPDATE onboarding_activation SET paused_at = statement_timestamp(), revision = revision + 1 "
+           "WHERE draft_id = %s", (row["draft_id"],))
+    _record(conn, row["draft_id"], "paused", reviewer, note, details={"cancelled_pending_sends": cancelled})

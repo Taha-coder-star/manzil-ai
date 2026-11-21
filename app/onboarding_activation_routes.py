@@ -28,7 +28,7 @@ BASE = "/api/review/queue/{draft_id}/activation"
 
 class ActivationDecision(ExpectedRevision):
     action: Literal["preview", "approve", "return_inventory", "prepare", "import", "verify_call", "customer",
-                    "broker", "launch"]
+                    "broker", "launch", "pause"]
     file_id: str | None = Field(default=None, max_length=40)
     preview_id: str | None = Field(default=None, max_length=40)
     row_numbers: list[int] = Field(default_factory=list, max_length=inventory.MAX_ROWS)
@@ -44,8 +44,6 @@ class ActivationDecision(ExpectedRevision):
 
 
 def _approved(conn, draft_id):
-    if not service.enabled():
-        raise HTTPException(404, "Assisted activation is unavailable.")
     draft = lock_draft(conn, draft_id)
     if draft["review_status"] != "approved":
         raise HTTPException(409, "Approve the questionnaire review before starting assisted activation.")
@@ -59,12 +57,17 @@ def _approved(conn, draft_id):
 def read_activation(draft_id: UUID, request: Request, settings: SetupSettings):
     with reviewer_connection(request, settings) as (conn, _):
         _, submission = _approved(conn, draft_id)
-        return service.view(conn, draft_id, submission)
+        result = service.view(conn, draft_id, submission)
+        if not service.enabled() and not result["live_at"]:
+            raise HTTPException(404, "Assisted activation is unavailable.")
+        return result
 
 
 @router.get(BASE + "/files/{file_id}")
 def download_file(draft_id: UUID, file_id: UUID, request: Request, settings: SetupSettings):
     with reviewer_connection(request, settings) as (conn, _):
+        if not service.enabled():
+            raise HTTPException(404, "Submitted file downloads are unavailable.")
         _, submission = _approved(conn, draft_id)
         file = next((file for file in submission["snapshot"]["files"] if file["id"] == str(file_id)), None)
         if file is None:
@@ -83,7 +86,7 @@ def _do_action(conn, draft, submission, row, decision, reviewer):
     action = decision.action
     snapshot = submission["snapshot"]
     note = decision.note or None
-    if action in {"approve", "return_inventory", "verify_call", "customer", "broker", "launch"} and not note:
+    if action in {"approve", "return_inventory", "verify_call", "customer", "broker", "launch", "pause"} and not note:
         raise service.ActivationError("Record a note for this step.", 422)
     if any("\x00" in text for text in (note or "", decision.broker_name or "")):
         raise service.ActivationError("Remove unsupported characters.", 422)
@@ -123,6 +126,12 @@ def _do_action(conn, draft, submission, row, decision, reviewer):
         if not decision.signed_off:
             raise service.ActivationError("Confirm the agency sign-off and Manzil launch approval.", 422)
         service.launch(conn, row, reviewer, note)
+    elif action == "pause":
+        if not decision.signed_off:
+            raise service.ActivationError("Confirm that WhatsApp service should be paused for this agency.", 422)
+        if not row["live_at"]:
+            raise service.ActivationError("Only a launched agency can be paused here.")
+        service.pause(conn, row, reviewer, note)
     return None
 
 
@@ -132,13 +141,16 @@ def decide_activation(draft_id: UUID, decision: ActivationDecision, request: Req
     with reviewer_connection(request, settings) as (conn, reviewer):
         draft, submission = _approved(conn, draft_id)
         row = service.get(conn, draft_id)
+        if not service.enabled() and decision.action != "pause":
+            raise HTTPException(404, "Assisted activation is unavailable.")
         if row and ((decision.action == "import" and row["imported_at"])
-                    or (decision.action == "launch" and row["live_at"])):
+                    or (decision.action == "launch" and row["live_at"])
+                    or (decision.action == "pause" and row["paused_at"])):
             return service.view(conn, draft_id, submission)
         if decision.expected_revision != (row["revision"] if row else 0):
             raise HTTPException(409, "This activation changed. Reload it before continuing.")
-        if row and row["live_at"]:
-            raise HTTPException(409, "This agency is already live.")
+        if row and row["live_at"] and decision.action != "pause":
+            raise HTTPException(409, "This agency has already been launched.")
         try:
             outcome = _do_action(conn, draft, submission, row, decision, reviewer)
         except service.ActivationError as exc:

@@ -4,7 +4,7 @@ Each send has a stable dedupe key (the job's dedupe key plus a sequence number),
 so a retried job never sends the same reply twice:
 
 1. One tenant transaction inserts (or finds) the message + outbound_message rows,
-   applies the send-time control gate (R-28) and the 24 h window check, then
+   checks the agency route, applies the send-time control gate (R-28) and the 24 h window check, then
    marks the row 'sending'. The gate (Task 11.2) re-reads the conversation in that
    transaction: an AI message goes out only while mode = 'ai', control_state =
    'ai_active' and ai_muted_until is not in the future. A reply drafted before a
@@ -21,7 +21,7 @@ Meta may already have delivered it and the Cloud API has no idempotency key, so
 it becomes 'unknown' and is never resent (at most once). The same applies to a
 read timeout.
 
-Residual gate window: a control-state change that commits after step 1 but
+Residual gate window: a route or control-state change that commits after step 1 but
 before Meta accepts the call is not seen; it is bounded by one HTTP call.
 
 Templates (Task 11.1: new_lead_alert) are the only messages Meta delivers outside the
@@ -36,7 +36,7 @@ from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
 
-from app import whatsapp
+from app import routing, whatsapp
 from app.db import tenant_transaction
 
 logger = logging.getLogger(__name__)
@@ -120,6 +120,7 @@ def _prepare(conn, agency_id, conversation_id, recipient, payload, dedupe_key, a
     """Return (outbound_id, status); status is 'sending' only when this call may send."""
     with tenant_transaction(conn, agency_id):
         _set_timeout(conn)
+        route_open = routing.dispatch_allowed(conn, recipient)
         conversation = conn.execute(
             """
             SELECT mode = 'ai' AND control_state = 'ai_active'
@@ -177,6 +178,9 @@ def _prepare(conn, agency_id, conversation_id, recipient, payload, dedupe_key, a
                  *(media_source or (None, None))),
             ).fetchone()[0]
 
+        if not route_open:
+            _set_status(conn, outbound_id, "cancelled", error_code="agency_inactive")
+            return outbound_id, "cancelled"
         # Send-time gate (R-28): after a handoff the AI never speaks.
         if ai_generated and not ai_open:
             _set_status(conn, outbound_id, "cancelled", error_code="control_gate")

@@ -20,6 +20,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from app import routing
 from app.db import tenant_transaction
 
 logger = logging.getLogger(__name__)
@@ -136,6 +137,8 @@ def enqueue_job(
 def claim_job(conn, agency_id, job_types, locked_by, lease_seconds=DEFAULT_LEASE_SECONDS):
     """Claim the oldest due job of the given types whose conversation is free.
 
+    Inactive agencies keep their pending jobs until the operator takes action.
+    An open assisted activation test window allows claims for the test agency.
     On success the caller holds the conversation lock (if the job has a key)
     and must release it through finish_job.
     """
@@ -143,6 +146,8 @@ def claim_job(conn, agency_id, job_types, locked_by, lease_seconds=DEFAULT_LEASE
     try:
         with tenant_transaction(conn, agency_id):
             _set_timeout(conn)
+            if not routing.processing_allowed(conn):
+                return None
             candidates = conn.execute(
                 """
                 SELECT id, conversation_key FROM job

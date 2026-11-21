@@ -7,6 +7,7 @@ EnvSenderResolver later without changing the ingest pipeline.
 """
 
 import enum
+import os
 from typing import Protocol
 from uuid import UUID
 
@@ -65,8 +66,35 @@ def verify_agency(conn, phone_number_id):
     different meta_phone_number_id means the routing configuration is wrong.
     """
     row = conn.execute(
-        "SELECT is_active, meta_phone_number_id FROM agency WHERE id = current_agency_id()"
+        "SELECT is_active, meta_phone_number_id FROM agency WHERE id = current_agency_id() FOR SHARE"
     ).fetchone()
     if row is None or row[1] != phone_number_id:
         return AgencyCheck.MISMATCH
     return AgencyCheck.OK if row[0] else AgencyCheck.INACTIVE
+
+
+def test_participants(conn):
+    if os.environ.get("ONBOARDING_ACTIVATION_ENABLED") != "true":
+        return ()
+    return conn.execute(
+        """
+        SELECT customer_number, broker_number FROM onboarding_test_window
+        WHERE agency_id = current_agency_id()
+          AND started_at <= statement_timestamp() AND expires_at > statement_timestamp()
+        """
+    ).fetchone() or ()
+
+
+def _active_agency(conn):
+    row = conn.execute("SELECT is_active FROM agency WHERE id = current_agency_id() FOR SHARE").fetchone()
+    return row is not None and row[0]
+
+
+def processing_allowed(conn):
+    """Inside a tenant transaction, claim work for live agencies and open tests."""
+    return _active_agency(conn) or bool(test_participants(conn))
+
+
+def dispatch_allowed(conn, recipient):
+    """Inside a tenant transaction, admit live traffic or an isolated activation test."""
+    return _active_agency(conn) or recipient in test_participants(conn)

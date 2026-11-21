@@ -13,6 +13,7 @@ NEXT_ACTIONS = {
     "changes_requested": "Coordinator updates the returned section",
     "approved": "Manzil prepares assisted activation",
     "live": "WhatsApp setup is live",
+    "paused": "Manzil is reviewing the paused WhatsApp service",
 }
 
 
@@ -80,10 +81,10 @@ def state(conn, row, *, enabled, staff=False):
     status = row["review_status"]
     if status == "approved":
         launch = conn.execute(
-            "SELECT live_at FROM onboarding_activation WHERE draft_id = %s", (row["id"],),
+            "SELECT live_at, paused_at FROM onboarding_activation WHERE draft_id = %s", (row["id"],),
         ).fetchone()
         if launch and launch["live_at"]:
-            status = "live"
+            status = "paused" if launch["paused_at"] else "live"
     return {
         "status": status,
         "reopened_section": row["reopened_section"],
@@ -98,7 +99,8 @@ def queue(conn):
     rows = conn.execute(
         """
         SELECT d.id, d.agency_name, i.email AS owner,
-               CASE WHEN a.live_at IS NOT NULL THEN 'live' ELSE d.review_status END AS status,
+               CASE WHEN a.paused_at IS NOT NULL THEN 'paused' WHEN a.live_at IS NOT NULL THEN 'live'
+                    ELSE d.review_status END AS status,
                d.reviewer_email AS reviewer, d.updated_at
         FROM onboarding_draft d JOIN onboarding_invitation i ON i.draft_id = d.id
         LEFT JOIN onboarding_activation a ON a.draft_id = d.id

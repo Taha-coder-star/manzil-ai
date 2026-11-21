@@ -1,3 +1,9 @@
+2026-11-21 CLIENT SETUP CHUNK 7
+Added the homepage sign-in release flag and recorded per-agency pause. Rehearsed
+two fictional agencies with disposable Postgres and simulated providers. Added
+the pilot support ownership and staging release procedure. Live provider
+verification and the real pilot remain open.
+
 2026-11-21 CLIENT SETUP CHUNK 6
 Added pinned Excel and CSV preview, selected inventory import and restricted
 photo handling. The assisted workflow records the verification call, customer

@@ -1,3 +1,10 @@
+2026-11-21 CLIENT SETUP CHUNK 7 PILOT PREPARATION
+Migration 026 records per-agency pauses. Signed inbound routing, worker claims
+and outbound dispatch honor the pause. The homepage client sign-in link is
+controlled by VITE_CLIENT_SIGN_IN_ENABLED. The two-agency local rehearsal and
+pilot procedure are in docs/CLIENT_SETUP_PILOT.md. Live staging and real pilot
+completion are open pending access and staging sign-off.
+
 2026-11-21 CLIENT SETUP CHUNK 6 ASSISTED ACTIVATION
 Migration 025 records the approved inventory set, its import and launch outcomes.
 Preview reads pinned inventory and matches photos by source reference. Activation
