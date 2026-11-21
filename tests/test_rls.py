@@ -257,6 +257,7 @@ def test_role_and_table_hardening(rls_db):
     onboarding = {
         "onboarding_draft", "onboarding_invitation", "onboarding_membership", "onboarding_session",
         "onboarding_upload", "onboarding_review_event", "onboarding_reviewer_session",
+        "onboarding_activation", "onboarding_activation_event", "onboarding_test_window",
     }
     assert {r[0] for r in rows} == (
         set(TABLES) | inventory | state | media | turns | audio | segments | cards | shared

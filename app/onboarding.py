@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
+from app import onboarding_activation as activation
 from app import onboarding_auth as auth
 from app import onboarding_questionnaire as questions
 from app import onboarding_review as review
@@ -499,6 +500,7 @@ def review_detail(conn, row):
     snapshot = submitted["snapshot"]
     return {
         "id": row["id"], "revision": row["revision"], "agency_name": snapshot["agency_name"],
+        "activation_available": activation.enabled() and row["review_status"] == "approved",
         "owner": snapshot["owner"], "submitted_at": submitted["occurred_at"],
         "questionnaire": snapshot["questionnaire"], "sections": questions.SECTIONS,
         "files": [{name: file[name] for name in ("id", "kind", "filename", "size_bytes", "property_reference")}

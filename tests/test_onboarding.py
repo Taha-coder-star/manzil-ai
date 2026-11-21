@@ -1,5 +1,7 @@
 import base64
 import hashlib
+import hmac
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -12,8 +14,10 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from PIL import Image
+from psycopg.types.json import Jsonb
 
 from app import onboarding
+from app import onboarding_activation as activation
 from app import onboarding_auth as auth
 from app import onboarding_invite as operator
 from app import onboarding_questionnaire as questions
@@ -537,6 +541,176 @@ def test_review_round_trip_is_idempotent_and_scoped(portal, monkeypatch):
         assert snapshot["files"][0]["version"] == "v42"
         assert snapshot["files"][0]["key"] == f"staged/{draft_id}/{file_id}/{attempt_id}"
         assert snapshot["questionnaire"]["2"] == answers_by_step[2]
+
+
+def test_assisted_activation_import_and_launch_are_gated(portal, monkeypatch):
+    admin, _, identities = portal
+    identities["client"] = (f"{POOL}:{uuid4()}", "client@example.test")
+    identities["staff"] = (f"{POOL}:{uuid4()}", "staff@example.test")
+    draft, invite_token = invite(admin, identities["client"][1])
+    monkeypatch.setenv("ONBOARDING_REVIEW_ENABLED", "true")
+    monkeypatch.setenv("ONBOARDING_REVIEWER_EMAILS", identities["staff"][1])
+    monkeypatch.setenv("ONBOARDING_ACTIVATION_ENABLED", "true")
+    monkeypatch.setenv("S3_BUCKET", "test-active-media")
+    monkeypatch.setenv("META_APP_SECRET", "local-test-webhook-key")
+    monkeypatch.delenv("WEBHOOK_SENDER_AGENCIES", raising=False)
+    files = [
+        {"id": str(uuid4()), "kind": kind, "filename": name, "property_reference": reference, "sha256": digest,
+         "size_bytes": 100, "content_type": "text/csv" if kind == "inventory" else "image/png",
+         "bucket": "test-private", "key": f"staged/{draft}/{name}", "version": "pinned-v1"}
+        for kind, name, reference, digest in (
+            ("inventory", "inventory.csv", None, "0" * 64),
+            ("photo", "matching.png", "p-1", "1" * 64),
+            ("photo", "restricted.png", "P-2", "2" * 64),
+            ("photo", "missing.png", "P-X", "3" * 64),
+        )
+    ]
+    image = BytesIO()
+    Image.new("RGB", (10, 10)).save(image, format="PNG")
+    data = b"""property_reference,area,property_type,purpose,status,price_pkr,size,size_unit,bedrooms,customer_sharing_restrictions
+P-1,CLF,apartment,sale,active,1000000,100,sq_yd,2,None
+P-2,CLF,apartment,sale,active,1000000,100,sq_yd,2,Keep private
+DUP,CLF,plot,sale,active,1000000,100,sq_yd,,
+dup,CLF,plot,sale,active,1000000,100,sq_yd,,
+BROKEN,CLF,plot,sale,active,unknown,100,sq_yd,,
+UNSELECTED,CLF,plot,sale,active,1000000,100,sq_yd,,
+"""
+    reads, writes = [], []
+
+    def read_file(file):
+        reads.append(file["id"])
+        assert file["version"] == "pinned-v1"
+        return data if file["kind"] == "inventory" else image.getvalue()
+
+    class MediaStore:
+        def __init__(self, bucket, region, endpoint):
+            assert bucket == "test-active-media"
+
+        def put(self, key, body, content_type, cache_control):
+            assert content_type == "image/jpeg" and cache_control == "private, no-store"
+            writes.append(key)
+            if len(writes) == 1:
+                raise ClientError({"Error": {"Code": "InternalError"}}, "PutObject")
+
+    monkeypatch.setattr(activation, "staged_file", read_file)
+    monkeypatch.setattr(activation.media, "S3Storage", MediaStore)
+
+    with store.connection(admin) as conn:
+        city = conn.execute("INSERT INTO location (level, name, city_code) VALUES ('city', 'Karachi', 'KHI') "
+                            "RETURNING id").fetchone()["id"]
+        area = conn.execute(
+            "INSERT INTO location (level, parent_id, parent_level, name, code) "
+            "VALUES ('area', %s, 'city', 'Clifton', 'CLF') RETURNING id", (city,),
+        ).fetchone()["id"]
+        conn.execute("INSERT INTO location_alias (location_id, alias) VALUES (%s, 'Clifton')", (area,))
+
+    path = f"{SETUP}/api/review/queue/{draft}/activation"
+    with TestClient(app, base_url=ORIGIN) as team, TestClient(app, base_url=ORIGIN) as client:
+        assert finish(client, start(client, invite_token), "client").status_code == 303
+        assert client.get(path).status_code == 401
+        state = state_from(team.get(f"{SETUP}/review/sign-in", follow_redirects=False).headers["location"])
+        assert finish(team, state, "staff").status_code == 303
+        assert team.get(path).status_code == 404
+        with store.connection(admin) as conn:
+            snapshot = {"agency_name": "Test Realty", "owner": identities["client"][1], "files": files,
+                        "questionnaire": {"4": {"inventory.sharing_restrictions": "None",
+                        "inventory.material_permission": "Yes - permission confirmed for all supplied material"}}}
+            conn.execute("UPDATE onboarding_draft SET review_status = 'approved', revision = 2 WHERE id = %s", (draft,))
+            conn.execute(
+                """
+                INSERT INTO onboarding_review_event (draft_id, source_revision, action, actor_email, snapshot)
+                VALUES (%s, 1, 'submitted', %s, %s)
+                """, (draft, identities["client"][1], Jsonb(snapshot)),
+            )
+
+        def run(action, revision, **values):
+            return team.post(path, headers=HEADERS, json={"expected_revision": revision, "action": action, **values})
+
+        assert run("launch", 0, note="Approval", signed_off=True).status_code == 409
+        assert run("preview", 0, file_id=str(uuid4())).status_code == 422
+        response = run("preview", 0, file_id=files[0]["id"])
+        assert response.status_code == 200, response.json()
+        preview = response.json()["preview"]
+        assert [row["row"] for row in preview["rows"] if row["errors"]] == [4, 5, 6]
+        assert "Duplicate" in preview["rows"][2]["errors"][0]
+        assert preview["rows"][1]["status"] == "on_hold"
+        assert [photo["private_reason"] is None for photo in preview["photos"]] == [True, False, False]
+        assert run("approve", 1, preview_id=preview["id"], row_numbers=[4], note="Review").status_code == 422
+        assert run("approve", 1, preview_id=preview["id"], row_numbers=[2, 3],
+                   photo_ids=[files[2]["id"]], note="Review").status_code == 422
+        assert run("approve", 1, preview_id=preview["id"], row_numbers=[2, 3],
+                   photo_ids=[files[1]["id"]], note="Reviewed file sharing").status_code == 200
+        phone = "1234567890"
+        customer, broker = "923000000001", "923000000002"
+        prepared = run("prepare", 2, phone_number_id=phone, customer_number="+" + customer,
+                       broker_number="+" + broker, broker_name="Test Broker")
+        assert prepared.status_code == 200, prepared.json()
+        agency = prepared.json()["agency_id"]
+        assert run("import", 3).status_code == 503
+        with store.connection(admin) as conn:
+            assert conn.execute("SELECT count(*) AS n FROM property WHERE agency_id = %s",
+                                (agency,)).fetchone()["n"] == 0
+        imported = run("import", 3)
+        assert imported.status_code == 200, imported.json()
+        assert run("import", 3).json()["imported_at"] == imported.json()["imported_at"]
+        assert reads == [files[0]["id"], files[1]["id"], files[1]["id"]]
+        assert writes == [f"tenant/{agency}/activation/{files[1]['id']}.jpg"] * 2
+
+        def webhook(senders):
+            body = json.dumps({"object": "whatsapp_business_account", "entry": [{"changes": [{"field": "messages", "value": {
+                "metadata": {"phone_number_id": phone},
+                "messages": [{"id": f"wamid.{uuid4()}", "from": number, "type": "text", "text": {"body": "Test"}}
+                             for number in senders],
+            }}]}]}).encode()
+            signature = "sha256=" + hmac.new(b"local-test-webhook-key", body, hashlib.sha256).hexdigest()
+            return client.post("/webhook", content=body, headers={"X-Hub-Signature-256": signature})
+
+        assert run("verify_call", 4, note="Verified on call").status_code == 409
+        monkeypatch.setenv("WEBHOOK_SENDER_AGENCIES", f"{phone}={agency}")
+        assert webhook([customer]).status_code == 200
+        with store.connection(admin) as conn:
+            assert conn.execute("SELECT is_active FROM agency WHERE id = %s", (agency,)).fetchone() == {"is_active": False}
+            assert conn.execute("SELECT status FROM property WHERE agency_id = %s ORDER BY listing_code",
+                                (agency,)).fetchall() == [{"status": "active"}, {"status": "on_hold"}]
+            assert conn.execute("SELECT count(*) AS n FROM inbound_event WHERE agency_id = %s",
+                                (agency,)).fetchone()["n"] == 0
+        assert run("verify_call", 4, note="Verified on call").status_code == 200
+        assert run("broker", 5, note="Checked").status_code == 409
+        assert run("customer", 5, note="Checked").status_code == 409
+        assert webhook([customer, broker, "923000000003"]).status_code == 200
+        with store.connection(admin) as conn:
+            assert conn.execute("SELECT count(*) AS n FROM inbound_event WHERE agency_id = %s",
+                                (agency,)).fetchone()["n"] == 2
+            conn.execute("UPDATE job SET status = 'succeeded', completed_at = now() WHERE agency_id = %s", (agency,))
+            for number in (customer, broker):
+                conversation = conn.execute("INSERT INTO conversation (agency_id, customer_wa_id) VALUES (%s, %s) "
+                                            "RETURNING id", (agency, number)).fetchone()["id"]
+                message = conn.execute("INSERT INTO message (agency_id, conversation_id, direction, message_type) "
+                                       "VALUES (%s, %s, 'outbound', 'text') RETURNING id",
+                                       (agency, conversation)).fetchone()["id"]
+                conn.execute(
+                    """
+                    INSERT INTO outbound_message (agency_id, conversation_id, message_id, dedupe_key, recipient_wa_id,
+                        payload, status, provider_message_id, sent_at)
+                    VALUES (%s, %s, %s, %s, %s, '{}'::jsonb, 'sent', %s, now())
+                    """, (agency, conversation, message, number, number, f"wamid.test.{number}"),
+                )
+        assert run("customer", 5, note="Received property reply").status_code == 200
+        assert run("broker", 6, note="Received brief and took handoff").status_code == 200
+        assert run("launch", 7, note="Agency approver signed").status_code == 422
+        monkeypatch.setenv("WEBHOOK_SENDER_AGENCIES", f"{phone}={uuid4()}")
+        assert run("launch", 7, note="Agency approver signed", signed_off=True).status_code == 409
+        monkeypatch.setenv("WEBHOOK_SENDER_AGENCIES", f"{phone}={agency}")
+        launched = run("launch", 7, note="Agency approver signed and Manzil approved.", signed_off=True)
+        assert launched.status_code == 200, launched.json()
+        assert client.get(f"{SETUP}/api/questionnaire").json()["review"]["status"] == "live"
+        assert team.get(f"{SETUP}/api/review/queue").json()["items"][0]["status"] == "live"
+        assert run("launch", 7, note="Retry", signed_off=True).json()["live_at"] == launched.json()["live_at"]
+
+    with store.connection(admin) as conn:
+        assert conn.execute("SELECT is_active FROM agency WHERE id = %s", (agency,)).fetchone() == {"is_active": True}
+        assert conn.execute("SELECT 1 FROM onboarding_test_window WHERE agency_id = %s", (agency,)).fetchone() is None
+        assert conn.execute("SELECT count(*) AS n FROM property_media WHERE agency_id = %s", (agency,)).fetchone()["n"] == 1
 
 
 def test_questionnaire_conditions_and_field_types():

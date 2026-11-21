@@ -1,3 +1,11 @@
+2026-11-21 CLIENT SETUP CHUNK 6 ASSISTED ACTIVATION
+Migration 025 records the approved inventory set, its import and launch outcomes.
+Preview reads pinned inventory and matches photos by source reference. Activation
+provisions an inactive agency and retains the environment-based sender mapping.
+Only the two designated test accounts use the route before Manzil records
+sign-off and marks the agency live. See docs/CLIENT_SETUP.md for staging and
+recovery. Live staging, full testing and publication remain deferred.
+
 2026-11-21 CLIENT SETUP CHUNK 5 SUBMISSION AND REVIEW
 Migration 024 adds review status, reviewer sessions and append-only history. The
 client can submit or resubmit questionnaire answers with verified file versions.

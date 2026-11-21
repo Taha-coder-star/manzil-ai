@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
-from app import health, log_safety, onboarding, webhook
+from app import health, log_safety, onboarding, onboarding_activation_routes, webhook
 from app.config import load_settings
 from app.ingest import IngestError, ingest_events
 from app.privacy import render_privacy_page
@@ -19,6 +19,7 @@ logging.getLogger("uvicorn.access").addFilter(onboarding.RedactCallbackQueryFilt
 
 app = FastAPI(title="Manzil AI")
 app.include_router(onboarding.router)
+app.include_router(onboarding_activation_routes.router)
 
 
 @app.get("/live")

@@ -1,3 +1,9 @@
+2026-11-21 CLIENT SETUP CHUNK 6
+Added pinned Excel and CSV preview, selected inventory import and restricted
+photo handling. The assisted workflow records the verification call, customer
+and broker checks, and the explicit launch sign-off. Verification used disposable
+Postgres, simulated storage, and test WhatsApp envelopes.
+
 2026-11-21 CLIENT SETUP CHUNK 5
 Added idempotent submissions with saved answers and verified file versions,
 reviewer access and assignment, notes, section return, resubmission and review

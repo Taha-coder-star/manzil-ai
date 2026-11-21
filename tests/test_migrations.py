@@ -66,6 +66,9 @@ def test_apply_and_repeat(migration_database, migration_files):
         "onboarding_upload",
         "onboarding_review_event",
         "onboarding_reviewer_session",
+        "onboarding_activation",
+        "onboarding_activation_event",
+        "onboarding_test_window",
         "schema_migration",
     }
 

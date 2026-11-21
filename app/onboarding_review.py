@@ -12,6 +12,7 @@ NEXT_ACTIONS = {
     "submitted": "Manzil reviews the submission",
     "changes_requested": "Coordinator updates the returned section",
     "approved": "Manzil prepares assisted activation",
+    "live": "WhatsApp setup is live",
 }
 
 
@@ -77,6 +78,12 @@ def history(conn, draft_id, *, staff=False):
 
 def state(conn, row, *, enabled, staff=False):
     status = row["review_status"]
+    if status == "approved":
+        launch = conn.execute(
+            "SELECT live_at FROM onboarding_activation WHERE draft_id = %s", (row["id"],),
+        ).fetchone()
+        if launch and launch["live_at"]:
+            status = "live"
     return {
         "status": status,
         "reopened_section": row["reopened_section"],
@@ -90,9 +97,11 @@ def state(conn, row, *, enabled, staff=False):
 def queue(conn):
     rows = conn.execute(
         """
-        SELECT d.id, d.agency_name, i.email AS owner, d.review_status AS status,
+        SELECT d.id, d.agency_name, i.email AS owner,
+               CASE WHEN a.live_at IS NOT NULL THEN 'live' ELSE d.review_status END AS status,
                d.reviewer_email AS reviewer, d.updated_at
         FROM onboarding_draft d JOIN onboarding_invitation i ON i.draft_id = d.id
+        LEFT JOIN onboarding_activation a ON a.draft_id = d.id
         WHERE d.review_status <> 'draft' AND i.accepted_at IS NOT NULL
         ORDER BY CASE d.review_status WHEN 'submitted' THEN 0 WHEN 'changes_requested' THEN 1 ELSE 2 END,
                  d.updated_at DESC, d.id
@@ -116,7 +125,7 @@ def submission_exists(conn, draft_id, revision):
 def latest_submission(conn, draft_id):
     return conn.execute(
         """
-        SELECT snapshot, occurred_at FROM onboarding_review_event
+        SELECT snapshot, occurred_at, source_revision FROM onboarding_review_event
         WHERE draft_id = %s AND action IN ('submitted', 'resubmitted')
         ORDER BY source_revision DESC LIMIT 1
         """,

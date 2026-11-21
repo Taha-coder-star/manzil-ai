@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePath
 from typing import Literal
+from urllib.parse import quote
 from uuid import UUID, uuid4
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
@@ -158,28 +159,54 @@ class StagingStorage:
         except (ClientError, BotoCoreError):
             raise StorageUnavailable from None
 
-    def verify(self, row):
+    def _read(self, key, size, content_type, digest, version=None):
+        params = {"Bucket": self.bucket, "Key": key}
+        if version is not None:
+            params["VersionId"] = version
         try:
-            stored = self.client.get_object(Bucket=self.bucket, Key=object_key(row))
+            stored = self.client.get_object(**params)
             with stored["Body"] as stream:
-                version = stored.get("VersionId")
-                if not version or version == "null":
+                received_version = stored.get("VersionId")
+                if not received_version or received_version == "null" or (version and received_version != version):
                     raise StorageUnavailable
-                if (stored["ContentLength"] != row["size_bytes"]
-                        or stored.get("ContentType") != row["content_type"]):
+                if stored["ContentLength"] != size or stored.get("ContentType") != content_type:
                     raise InvalidFile("The upload does not match the file you selected. Choose it again to retry.")
-                data = stream.read(row["size_bytes"] + 1)
+                data = stream.read(size + 1)
         except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "404", "NotFound"}:
+            if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "NoSuchVersion", "404", "NotFound"}:
                 raise FileMissing from None
             raise StorageUnavailable from None
         except BotoCoreError:
             raise StorageUnavailable from None
 
-        if len(data) != row["size_bytes"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
             raise InvalidFile("The file did not upload completely. Choose it again to retry.")
+        return data, received_version
+
+    def verify(self, row):
+        data, version = self._read(object_key(row), row["size_bytes"], row["content_type"], row["sha256"])
         validate_contents(row["content_type"], data)
         return version
+
+    def read_submitted(self, file):
+        if file["bucket"] != self.bucket:
+            raise StorageUnavailable
+        data, _ = self._read(file["key"], file["size_bytes"], file["content_type"], file["sha256"], file["version"])
+        return data
+
+    def download_submitted(self, file):
+        if file["bucket"] != self.bucket:
+            raise StorageUnavailable
+        try:
+            return self.client.generate_presigned_url(
+                "get_object", ExpiresIn=120, Params={
+                    "Bucket": self.bucket, "Key": file["key"], "VersionId": file["version"],
+                    "ResponseContentDisposition": "attachment; filename*=UTF-8''" + quote(file["filename"], safe=""),
+                    "ResponseCacheControl": "private, no-store",
+                },
+            )
+        except (BotoCoreError, ClientError):
+            raise StorageUnavailable from None
 
 
 def validate_contents(content_type, data):
@@ -241,12 +268,12 @@ def validate_workbook(data):
         raise InvalidFile("The Excel workbook could not be read. Save it as .xlsx or export it as CSV.") from None
 
 
-def workbook_xml(archive, name):
+def workbook_xml(archive, name, max_bytes=MIB):
     with archive.open(name) as part:
-        data = part.read(MIB + 1)
+        data = part.read(max_bytes + 1)
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
     text = data.decode(encoding)
-    if len(data) > MIB or "<!DOCTYPE" in text or "\x00" in text:
+    if len(data) > max_bytes or "<!DOCTYPE" in text or "\x00" in text:
         raise ValueError
     return ElementTree.fromstring(text)
 
