@@ -29,4 +29,8 @@ Acceptance on the approved test app must show completion, cancellation, expired 
 
 ## Local status
 
-The verified directory, migration tool, worker discovery, and assisted registration are implemented locally. All 38 focused backend checks and the Vite build passed. Chrome verified both routing modes on desktop and mobile with simulated activation responses. Live directory backfill and routing cutover are pending the pilot sign-off and approved staging access.
+The verified directory, migration tool, worker discovery, and assisted registration are implemented locally. The Vite build passed. Chrome verified both routing modes on desktop and mobile with simulated activation responses.
+
+The initial full backend run recorded 4,095 passes, 42 skips, nine failures from worker startup fixtures that patched the old resolver, and one local Postgres connection timeout during row-security test setup. After switching those fixtures to valid environment mappings, all 48 checks in the affected-path rerun passed, including the nine startup cases, the row-security case, and the routing and onboarding regressions.
+
+Live directory backfill and routing cutover are pending the pilot sign-off and approved staging access. GitHub authentication and remote access could not be verified from the local session.

@@ -959,8 +959,6 @@ def start_worker(monkeypatch, settings_value, make_handlers_result):
     """worker_main.run() up to the point where it would start claiming jobs."""
     monkeypatch.setattr(worker_main.signal, "signal", lambda *args: None)
     monkeypatch.setattr(worker_main, "load_settings", lambda: settings_value)
-    monkeypatch.setattr(worker_main, "parse_sender_agencies",
-                        lambda value: {PNID_A: settings_value.agency})
 
     def handlers(settings, **kwargs):
         if isinstance(make_handlers_result, Exception):
@@ -978,8 +976,8 @@ def start_worker(monkeypatch, settings_value, make_handlers_result):
 
 
 def test_unusable_ai_settings_stop_the_worker_with_a_non_zero_exit(monkeypatch, caplog):
-    value = SimpleNamespace(webhook_sender_agencies="x", database_url="unused",
-                            ai_provider="gemini", agency="unused")
+    value = SimpleNamespace(webhook_sender_agencies=f"{PNID_A}=00000000-0000-0000-0000-000000000000",
+                            database_url="unused", ai_provider="gemini")
     error = config.ConfigurationError("AI_PROVIDER=gemini requires GEMINI_API_KEY")
     assert start_worker(monkeypatch, value, error) == worker_main.CONFIGURATION_EXIT_CODE == 78
     assert "Worker not started: AI_PROVIDER=gemini requires GEMINI_API_KEY" in caplog.text
@@ -989,8 +987,8 @@ def test_a_missing_migration_stops_the_worker_before_any_job_is_claimed(
         ai, monkeypatch, caplog):
     with psycopg.connect(ai.admin_url, autocommit=True) as admin:
         admin.execute("ALTER TABLE usage_event DROP COLUMN thinking_tokens")
-    value = SimpleNamespace(webhook_sender_agencies="x", database_url=ai.app_url,
-                            ai_provider="gemini", agency=ai.agency)
+    value = SimpleNamespace(webhook_sender_agencies=f"{PNID_A}={ai.agency}", database_url=ai.app_url,
+                            ai_provider="gemini")
     assert start_worker(monkeypatch, value, {"process_message": None}) == 78
     assert "Worker not started: AI_PROVIDER=gemini requires migration 013" in caplog.text
     assert "manzil_app" not in caplog.text  # no connection details
@@ -1000,8 +998,8 @@ def test_without_migration_014_the_worker_does_not_start_even_with_the_stub(
         ai, monkeypatch, caplog):
     with psycopg.connect(ai.admin_url, autocommit=True) as admin:
         admin.execute("ALTER TABLE conversation_turn DROP COLUMN attempts")
-    value = SimpleNamespace(webhook_sender_agencies="x", database_url=ai.app_url,
-                            ai_provider="stub", agency=ai.agency)
+    value = SimpleNamespace(webhook_sender_agencies=f"{PNID_A}={ai.agency}", database_url=ai.app_url,
+                            ai_provider="stub")
     assert start_worker(monkeypatch, value, {"process_message": None}) == 78
     assert "Worker not started: The worker requires migration 014" in caplog.text
 

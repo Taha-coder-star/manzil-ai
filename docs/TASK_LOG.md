@@ -2,6 +2,9 @@
 Added verified database sender routing, backfill and rollback, and live worker
 discovery for new routes. Assisted call verification preserves the pilot's test
 and launch gates. Manzil confirmed Embedded Signup is deferred for this release.
+The initial full test run found outdated worker startup fixture patches and a
+local Postgres timeout. The corrected fixtures use real environment mappings.
+All 48 affected checks passed on an independent disposable Postgres instance.
 
 2026-11-21 CLIENT SETUP CHUNK 7
 Added the homepage sign-in release flag and recorded per-agency pause. Rehearsed

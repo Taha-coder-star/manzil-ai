@@ -309,12 +309,11 @@ def test_an_unknown_thinking_level_stops_the_worker_with_exit_78(monkeypatch, ca
     # The real make_handlers, so the speech check is what stops the worker.
     from app import worker as worker_main
 
-    value = settings(llm_thinking_level="bogus", webhook_sender_agencies="x",
+    value = settings(llm_thinking_level="bogus", webhook_sender_agencies=f"{PNID}=00000000-0000-0000-0000-000000000000",
                      database_url="unused", meta_access_token="unused",
                      meta_api_version="v25.0")
     monkeypatch.setattr(worker_main.signal, "signal", lambda *args: None)
     monkeypatch.setattr(worker_main, "load_settings", lambda: value)
-    monkeypatch.setattr(worker_main, "parse_sender_agencies", lambda v: {PNID: "unused"})
 
     def never(*args, **kwargs):
         raise AssertionError("nothing may run past the configuration check")

@@ -944,12 +944,11 @@ def test_an_unloaded_gazetteer_is_a_tool_error_never_a_guess(st):
 
 # --- worker start -------------------------------------------------------------------------------
 
-def start(monkeypatch, value, agency):
+def start(monkeypatch, value):
     """worker_main.run() up to the point where it would start claiming jobs."""
     seen = {}
     monkeypatch.setattr(worker_main.signal, "signal", lambda *args: None)
     monkeypatch.setattr(worker_main, "load_settings", lambda: value)
-    monkeypatch.setattr(worker_main, "parse_sender_agencies", lambda v: {PNID: agency})
 
     def handlers(settings, **kwargs):
         seen.update(kwargs)
@@ -973,13 +972,13 @@ def start(monkeypatch, value, agency):
 
 
 def settings_for(app_url, agency, provider="gemini"):
-    return SimpleNamespace(webhook_sender_agencies="x", database_url=app_url,
-                           ai_provider=provider, agency=agency, worker_concurrency=1)
+    return SimpleNamespace(webhook_sender_agencies=f"{PNID}={agency}", database_url=app_url,
+                           ai_provider=provider, worker_concurrency=1)
 
 
 def test_worker_start_loads_the_gazetteer_before_any_job(st, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
-    code, seen = start(monkeypatch, settings_for(st.app_url, st.agency), st.agency)
+    code, seen = start(monkeypatch, settings_for(st.app_url, st.agency))
     assert code == "started"
     service = seen["requirements"]
     assert isinstance(service, requirements.RequirementService)
@@ -987,7 +986,7 @@ def test_worker_start_loads_the_gazetteer_before_any_job(st, monkeypatch, caplog
 
 
 def test_the_stub_does_not_need_the_gazetteer(st, monkeypatch):
-    code, seen = start(monkeypatch, settings_for(st.app_url, st.agency, "stub"), st.agency)
+    code, seen = start(monkeypatch, settings_for(st.app_url, st.agency, "stub"))
     assert code == "started" and seen["requirements"] is None
 
 
@@ -995,7 +994,7 @@ def test_an_empty_gazetteer_stops_the_worker(app_role_db, monkeypatch, caplog):
     _, app_url, _ = app_role_db      # migrated, not seeded
     with psycopg.connect(app_url, autocommit=True) as conn:
         agency = create_agency(conn, "Demo (DEMO)", "demo", PNID)
-    code, _ = start(monkeypatch, settings_for(app_url, agency), agency)
+    code, _ = start(monkeypatch, settings_for(app_url, agency))
     assert code == worker_main.CONFIGURATION_EXIT_CODE == 78
     assert "Worker not started: AI_PROVIDER=gemini requires a valid location gazetteer" in (
         caplog.text)
@@ -1006,7 +1005,7 @@ def test_one_invalid_owner_row_stops_the_worker_fail_closed(st, monkeypatch, cap
     with psycopg.connect(st.admin_url, autocommit=True) as admin:
         admin.execute("INSERT INTO location_alias (location_id, alias, kind) "
                       "VALUES (%s, '!!!', 'common')", (st.ids["clf"],))
-    code, _ = start(monkeypatch, settings_for(st.app_url, st.agency), st.agency)
+    code, _ = start(monkeypatch, settings_for(st.app_url, st.agency))
     assert code == 78
     assert "Gazetteer load failed (GazetteerError)" in caplog.text
     assert "!!!" not in caplog.text
@@ -1015,7 +1014,7 @@ def test_one_invalid_owner_row_stops_the_worker_fail_closed(st, monkeypatch, cap
 def test_a_missing_requirements_table_stops_the_worker(st, monkeypatch, caplog):
     with psycopg.connect(st.admin_url, autocommit=True) as admin:
         admin.execute("DROP TABLE pending_clarification")
-    code, _ = start(monkeypatch, settings_for(st.app_url, st.agency), st.agency)
+    code, _ = start(monkeypatch, settings_for(st.app_url, st.agency))
     assert code == 78 and "requires migrations 006 and 007" in caplog.text
 
 
