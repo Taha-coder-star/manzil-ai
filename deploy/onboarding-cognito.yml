@@ -5,7 +5,7 @@ Parameters:
   PortalOrigin:
     Type: String
     AllowedPattern: 'https://[a-z0-9.-]+'
-    Description: HTTPS origin of the FastAPI setup portal, with no trailing slash
+    Description: HTTPS origin seen by the browser, with no trailing slash
   DomainPrefix:
     Type: String
     AllowedPattern: '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
@@ -39,7 +39,8 @@ Resources:
         AttributesRequireVerificationBeforeUpdate: [email]
       Policies:
         SignInPolicy:
-          AllowedFirstAuthFactors: [EMAIL_OTP]
+          # Cognito requires PASSWORD in this list, including for passwordless users.
+          AllowedFirstAuthFactors: [PASSWORD, EMAIL_OTP]
       MfaConfiguration: 'OFF'
 
   SetupClient:

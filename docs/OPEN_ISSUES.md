@@ -17,6 +17,38 @@ coverage remain open. Existing accepted functional evidence is retained by sourc
 build/date. GitHub network unavailable in this session; publication/CI/live steps
 need the owner-run path. No new safety failure or waiver is asserted by this note.
 
+2026-11-13 AUDIT WP3: CHECK BEFORE AND AFTER THE FIRST TAG RELEASE.
+Before: read-only SELECT name, checksum FROM schema_migration WHERE name IN
+('001_schema_v1.sql','002_tenant_rls.sql') must show 001 ffc7c8c2759f48d2...4d9d and
+002 5a98bcd6a561623d...e641 (app/migrate.py HISTORICAL_CHECKSUMS); anything else:
+stop. Build only from a tag on main with --build-arg GIT_SHA; the image's migration
+check must print problems: 0 and the migrator 0 applied (docs/release/RELEASE.md s3).
+After: /live shows the tag's commit; internal health 200; POST /webhook 401; Worker
+started; one customer reply; rollback by recorded image ID. A second builder and a
+copy of production complete the acceptance; only then retire the file-layer kit in
+docs/release/. The kit refuses Dockerfile/requirements changes, so WP3 cannot ship
+through it. Taking the caddy digest pin recreates caddy. Not deployed.
+
+2026-11-13 AUDIT WP2 ROLLOUT NOTE: PUBLIC /health BECOMES 404.
+WP2 (branch fix/wp2-ops-quick-wins, uncommitted, stacked on WP1 9dc3fa8) changes
+deploy/Caddyfile (/health answers 404 publicly) and deploy/compose.yml (worker
+stop_grace_period 90s). Health is now checked inside web (docs/RELEASE_10_2.md s8);
+public liveness is /live. Any external monitor on /health must move to /live.
+Release kits built before WP2 still curl public /health in fresh_search_switch.sh
+and would roll back: rebuild the kit from a branch with WP2. Owner steps, hashes
+and rollback: output/claude-remediation/WP2_IMPLEMENTATION_REPORT.md section 6.
+Env split per container is a proposal only (docs/release/ENV_SPLIT.md). Not deployed.
+
+2026-11-12 AUDIT WP1 ROLLOUT NOTE: HANDOFFS ALREADY PENDING ARE NOT HEALED.
+WP1 (branch fix/wp1-customer-reliability, uncommitted) makes round 2 of the accept
+timer release an unaccepted lead (MA-001). Handoffs pending in production whose
+round-2 job already ran under the old code stay pending: nothing re-schedules them.
+After a release, read-only, in each agency's tenant context:
+  SELECT l.code, h.requested_at FROM handoff h JOIN lead l ON l.id = h.lead_id
+  WHERE h.status = 'pending' AND h.accept_due_at < now() - interval '1 hour';
+Remedy with existing features: an admin taps Accept on the card, then #done L-nn.
+Timers fire only while the worker runs. Not deployed; no production access made.
+
 2026-11-12 GITHUB PUBLICATION PREPARED: CLAUDE AUDIT + PENDING DAY13 NOTES.
 Owner requested pushing Claude prompts and remaining work. GitHub network access
 is blocked in this agent session; remote publication is not yet claimed.

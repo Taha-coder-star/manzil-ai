@@ -1,3 +1,30 @@
+2026-11-22 DAY 15 AND CLIENT SETUP INTEGRATION
+With owner approval, integrated the Day 15 release into a separate local
+branch. The job queue retains the agency processing check before skipping
+past busy conversations. Kept both the existing-draft migration test and the
+Day 15 historical checksum tests. The portal migration files are unchanged.
+Ruff and the Vercel production build passed. The focused suite on disposable
+PostgreSQL 17 passed 260 checks. Windows skipped 42 shell release tests.
+The full backend regression run is pending. The combined candidate still
+needs a build and staging checkout on EC2 with PostgreSQL 18 before launch.
+
+2026-11-21 AWS PILOT PROVISIONING AND DAY 15 BASELINE
+The new AWS account has approved SES production access in us-east-1. Cognito
+sent a sign-in code to an internal test account and marked its email verified.
+Vercel's callback is pending the backend proxy. A separate encrypted, versioned
+S3 upload bucket is provisioned, and all four public-access blocks were verified.
+EC2 has Docker and an image built from d677f82. No application containers or
+database migrations have been started. The owner chose PostgreSQL on EC2 and
+confirmed the unused RDS instance was stopped. Verify backup and restore with
+fictional records before accepting client data.
+
+The fetched v2026.11.13 tag resolves to 1e5054be78d8a26176b31246f94527a98f6e2e53.
+The tag contains customer reliability, operational, and release fixes beyond the
+onboarding branch. A read-only branch comparison identified conflicts in queue
+logic, migration tests, and three handoff documents. The owner subsequently
+approved the local integration. Live Meta settings and traffic have not been
+switched.
+
 2026-11-21 CLIENT SETUP CHUNK 8 VERIFIED ROUTING
 Migration 027 adds the verified sender directory. The migration command checks
 existing environment ownership before copying routes. Database mode uses the
@@ -84,6 +111,65 @@ Next publish the exact candidate via ../output/day13-completion-publish.ps1, ver
 release against the current runtime, then obtain fresh candidate timing/voice and
 coverage evidence. Do not reuse old tuning deploy operators with the wrong base.
 Day13 remains OPEN: no latency/cache/cost/voice/fullRun2 pass or exception inferred.
+
+2026-11-13 AUDIT WP3 IMPLEMENTED (UNCOMMITTED): REPRODUCIBLE RELEASE.
+Worktree .claude/worktrees/wp3-reproducible-release, branch fix/wp3-reproducible-release
+from e896e5b (WP2; PR #69 still open). BD-12 = A. No migration, no deployment.
+MA-007 app/migrate.py HISTORICAL_CHECKSUMS: ledger may hold the CRLF checksum of
+001 (ffc7c8c2...4d9d) / 002 (5a98bcd6...e641) by exact value; else still raises.
+001 has no final newline: the prompt's bd5bb6cc... was CRLF + stray CR; owner chose
+ffc7c8c2 (matches CRLF working copy and .local/task44-audit.json); RDS unconfirmed.
+TD-16 Dockerfile ARG GIT_SHA -> label + /app/REVISION; /live returns "revision".
+MA-015 requirements.lock (27 pins = manzil-ai:test freeze, hashes), --require-hashes;
+python:3.12-slim@a6e34c59 (tested base), caddy:2@9c1b76fb. docs/release/RELEASE.md:
+tag build, ledger checks, switch, rollback, refresh, stop/restart commands.
+Local: two builds equal content; CRLF-ledger rehearsal 0 applied (old runner
+raises); migration/runtime tests 14 passed; host git tests 16 passed; Ruff clean.
+Full suite (6 sequential batches) in manzil-ai:test and in the locked image: each
+4105 collected, 4087 passed, 18 skipped (16 need git, 2 Compose), 0 failed, 0 errors.
+Resume: owner review; commit / push / PR only on owner instruction; then the tag
+release per docs/release/RELEASE.md. Reports: output/claude-remediation/WP3_*.md.
+
+2026-11-13 AUDIT WP2 IMPLEMENTED (UNCOMMITTED): OPERATIONAL QUICK WINS.
+WP1 committed locally on owner instruction: 9dc3fa8 on fix/wp1-customer-reliability
+(not pushed). WP2 worktree .claude/worktrees/wp2-ops-quick-wins, branch
+fix/wp2-ops-quick-wins from 9dc3fa8. No migration, no app/ change, no deployment.
+MA-011 deploy/compose.yml: worker stop_grace_period 90s (SIGTERM only sets stop;
+running job finishes; new test for a stop mid-job).
+MA-014 deploy/Caddyfile: respond /health 404; /live, /webhook, /privacy unchanged.
+Operator checks moved inside web: fresh_search_switch.sh alive() (+ stub case
+INTERNAL_HEALTH_FAIL), RELEASE_10_2 s8 command, fresh-search, cost, RLS, carousel,
+Day1 runbooks. Caddy validated locally (caddy:2, internal network).
+MA-019: git-dependent tests skip without git (test_day1_kit, one staff_drafts test).
+Env split per container: proposal only, docs/release/ENV_SPLIT.md (not applied).
+Full image run 4099: 4081 passed, 18 skipped, 0 failed, 0 errors; host git tests 16
+passed; host Compose tests 2 passed; Ruff clean. Reports:
+output/claude-remediation/WP2_*.md (owner server steps, hashes, rollback, stop and
+restart commands in the implementation report section 6).
+Next: owner review; commit WP2 / push / PRs only on owner instruction; old release
+kits must be rebuilt (public /health check). WP3 not started (needs BD-12).
+
+2026-11-12 AUDIT WP1 IMPLEMENTED (UNCOMMITTED): SIX CUSTOMER-FACING FIXES.
+Worktree .claude/worktrees/wp1-customer-reliability, branch fix/wp1-customer-reliability
+(local, no upstream), base 7b044b3 (app tree = 7eefb9c). Plan:
+output/claude-remediation-plan/ (IMPLEMENTATION_SEQUENCE WP1, TD-02..TD-08); owner
+BD-1/BD-2/BD-4 defaults approved. Code only, no migration (next free number 021).
+MA-002 render_customer: handoff message first for every outcome kind.
+MA-003 TurnEngine._salvage: customer route, tool round done, later provider error or
+malformed answer -> tool output (+ code search) as done/round_failed; staff unchanged.
+MA-010 orchestrator._answer: reaction/unsupported/system-only customer turn closed
+replied before the gate (no reply, no forward, no holding reply, no model call).
+MA-004 queue.claim_job: re-query excluding busy conversation keys, max 20 passes.
+MA-005 handoff.forward_turn: holding_unsent wording unless a forward was sent.
+MA-001 handoff_actions.expire (round 2 via handlers): pending -> released, lead closed,
+ai_active; customer cta_url + staff/admin notices once each (handoff:{id}:expired*).
+Tests: 27 new (tests/test_audit_regressions_db.py 13, test_queue 5, test_turn_engine 4,
+test_customer_tools 5); 2 existing expectations changed (MA-001, MA-005; quoted in
+report). Full image run 4097: 4079 passed, 7 skipped, 1 failed + 10 errors = the 11
+git-only baseline cases; host git tests 16 passed; Ruff clean; audit proofs: 6
+behaviour proofs fail, catalog passes. Reports: output/claude-remediation/WP1_*.md.
+Not committed/pushed/deployed. Rollout: pending prod handoffs not healed (OPEN_ISSUES).
+Next: owner review; commit/PR only on owner instruction; WP2 not started.
 
 2026-11-12 GITHUB PUBLICATION PREPARED: CLAUDE AUDIT + PENDING DAY13 NOTES.
 Owner requested pushing Claude prompts and remaining work. GitHub network access
