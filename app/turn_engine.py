@@ -655,9 +655,11 @@ ACKNOWLEDGEMENTS = frozenset({"requirements_saved", "purpose_inferred", "locatio
 class TurnEngine:
     def __init__(self, provider, primary_model, failover_model, *,
                  provider_name=PROVIDER_NAME, clock=time.monotonic,
-                 thinking_level=llm.DEFAULT_THINKING_LEVEL, requirements=None):
+                 thinking_level=llm.DEFAULT_THINKING_LEVEL, requirements=None,
+                 entry_clarification=False):
         # Task 7.3: app.requirements.RequirementService, or None for the 6.1 stub body.
         self.requirements = requirements
+        self.entry_clarification = entry_clarification
         self.provider = provider
         self.primary_model = primary_model
         self.failover_model = failover_model
@@ -749,6 +751,14 @@ class TurnEngine:
             if customer is None:
                 return None
             return self._render_results(customer, [customer.show_listing(code)])
+        if (self.entry_clarification and customer_intent.vague_detail_request(text)
+                and all(m.type == "text" for m in turn.messages)):
+            binding = self.requirements.binding(conn, turn, message_texts(turn))
+            customer = self._customer_binding(conn, turn, binding, language)
+            if customer is not None:
+                prompt = customer.entry_clarification()
+                if prompt is not None:
+                    return [prompt]
         command = customer_intent.fresh_command(text)
         answer = customer_intent.confirmation(text) if command is None else None
         if command is None and answer is None:
@@ -816,6 +826,8 @@ class TurnEngine:
             return None
 
         def build():
+            if reply_id == customer_tools.SHOW_ALL and not self.entry_clarification:
+                return [customer.entry_question()]
             results = customer.tap(reply_id, self.requirements)
             notices = tuple(n for r in results for n in _notices(r))
             payloads = tuple(p for r in results for p in r.payloads)
@@ -1089,4 +1101,5 @@ def build_engine(settings, requirements=None):
         settings.llm_primary_model, settings.llm_failover_model,
         thinking_level=getattr(settings, "llm_thinking_level", llm.DEFAULT_THINKING_LEVEL),
         requirements=requirements,
+        entry_clarification=getattr(settings, "customer_entry_clarification_enabled", False),
     )

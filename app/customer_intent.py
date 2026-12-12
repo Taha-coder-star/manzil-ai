@@ -165,6 +165,30 @@ def greeting_kind(text):
     return SALAM if SALAM in kinds else HELLO
 
 
+_VAGUE_DETAIL = re.compile(
+    r"(?:(?:can|could) (?:i|we) (?:get|have) |(?:can|could) you (?:send|share|give) me |"
+    r"(?:can|could) you tell me |(?:send|share|give|tell) me )?"
+    r"(?:(?:some |more )?(?:info|information|details?)|more)"
+    r"(?: (?:on|about|for) (?:this|it|the (?:property|listing)|this (?:property|listing)))?"
+    r"|(?:what about|(?:can you )?tell me about) (?:this|this property|this listing)"
+    r"|(?:is|iss|ye|yeh) (?:(?:property|plot|ghar|flat|listing) )?"
+    r"(?:ki |ke baare mein |ke bare mein )?(?:aur |mazeed )?"
+    r"(?:info|detail|details|maloomat)(?: (?:batao|bata dein|bata den|bhejein|chahiye))?"
+)
+
+
+def vague_detail_request(text):
+    """Match a bare request for details without consuming specific questions or filters."""
+    if len(text or "") > 500:
+        return False
+    tokens = _tokens(text)
+    while tokens and tokens[0] in _HELLO_WORDS | _SALAM_WORDS | {"please", "plz"}:
+        tokens.pop(0)
+    if tokens and tokens[-1] in {"please", "plz"}:
+        tokens.pop()
+    return _VAGUE_DETAIL.fullmatch(" ".join(tokens)) is not None
+
+
 def fresh_command(text):
     """(kind, standalone) for a fresh-search command in the text, else None. standalone:
     nothing but greetings and fillers is left once the command is taken out, so there is no

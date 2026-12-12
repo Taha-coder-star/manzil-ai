@@ -57,6 +57,7 @@ SIZE_RELAXED = Decimal("0.20")
 BUDGET_STEP = Decimal("1.10")
 MIN_RESULTS = 3
 TOP = 5
+PUBLIC_BROWSE_LIMIT = 10
 LADDER = ("budget", "size", "neighbour", "beds")
 
 # R17 2.1 step 8.
@@ -654,6 +655,33 @@ def run(conn, gazetteer, *, conversation_id, requirement_version, slots,
     logger.info("Search %s: %s, %d result(s), relaxations [%s]", result.search_run_id,
                 result.status, len(kept), ", ".join(relaxations))
     return result
+
+
+def public_inventory(conn):
+    """A bounded snapshot of the agency's public inventory, under the caller's RLS."""
+    return conn.execute(
+        """
+        SELECT v.id::text, v.listing_code, COALESCE(l.display_name, l.name)
+        FROM v_public_listing v JOIN location l ON l.id = v.location_id
+        ORDER BY v.listing_code
+        LIMIT %s
+        """,
+        (PUBLIC_BROWSE_LIMIT + 1,),
+    ).fetchall()
+
+
+def record_inventory_browse(conn, agency_id, conversation_id, count):
+    with tenant_transaction(conn, agency_id):
+        _set_timeout(conn)
+        return conn.execute(
+            """
+            INSERT INTO search_run (agency_id, conversation_id, requirement_version,
+                                    filters, total_matches)
+            VALUES (current_agency_id(), %s, NULL, '{"public_inventory":true}', %s)
+            RETURNING id
+            """,
+            (conversation_id, count),
+        ).fetchone()[0]
 
 
 def search_conversation(conn, agency_id, conversation_id, gazetteer, nearby=False):

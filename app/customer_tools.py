@@ -74,7 +74,8 @@ KEEP_TAP = re.compile(r"keep:(yes|no):([0-9a-f]{8})")
 # the listing or "all" (the shown ones, R-31 "Dono").
 _REASONS = "|".join(handoff.REASONS)
 HANDOFF_TAP = re.compile(r"handoff:(" + _REASONS + r"):([A-Z0-9]{2,4}-[0-9]{3}|all)")
-TAP = re.compile(r"(photos|visit|similar|listing):([A-Z0-9]{2,4}-[0-9]{3})"
+SHOW_ALL = "inventory:all"
+TAP = re.compile(r"inventory:all|(photos|visit|similar|listing):([A-Z0-9]{2,4}-[0-9]{3})"
                  r"|clarify:(location):(\d{1,2}|none)|clarify:(purpose):(sale|rent)"
                  r"|(nomatch):(nearby|budget)|(handoff):(request)|echo:(?:yes:\d{1,9}|edit)"
                  r"|keep:(?:yes|no):[0-9a-f]{8}"
@@ -461,6 +462,71 @@ class CustomerBinding:
         return grounding.facts_for(listings, positions=positions, gazetteer=self.gazetteer,
                                    extra_money=extra_money)
 
+    def entry_question(self, inventory=()):
+        english = self.language == ENGLISH
+        body = ("Happy to help! Which property are you asking about? Send the area/sector, "
+                "size or budget." if english else
+                "Zaroor! Aap kaunsi property dekh rahe hain? Area/sector, size ya budget bata dein.")
+        if inventory:
+            place = inventory[0][2]
+            body += f' For example, "{place}".' if english else f' Jaise "{place}".'
+        buttons = []
+        if 0 < len(inventory) <= search.PUBLIC_BROWSE_LIMIT:
+            buttons.append((SHOW_ALL, "Show all listings" if english else "Sab listings dekhein"))
+        buttons.append((details.AGENT_BUTTON, details.TEXT[self.language]["agent"]))
+        return whatsapp.reply_buttons(body, buttons)
+
+    def entry_clarification(self):
+        if grounding.place_mentions(self.text, self.gazetteer):
+            return None
+        with tenant_transaction(self.conn, self.turn.agency_id):
+            self.conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+            shown = self.conn.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM shown_item WHERE conversation_id = %(c)s
+                    UNION ALL
+                    SELECT 1 FROM outbound_message
+                    WHERE conversation_id = %(c)s AND status = 'sent'
+                      AND jsonb_path_exists(payload,
+                          '$.interactive.action.buttons[*].reply.id ? (@ starts with "visit:")')
+                )
+                """,
+                {"c": self.turn.conversation_id},
+            ).fetchone()[0]
+            if shown:
+                return None
+            return self.entry_question(search.public_inventory(self.conn))
+
+    def browse_inventory(self):
+        turn = self.turn
+        with tenant_transaction(self.conn, turn.agency_id):
+            self.conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+            inventory = search.public_inventory(self.conn)
+        if not 0 < len(inventory) <= search.PUBLIC_BROWSE_LIMIT:
+            return self._result("search_properties", {"status": "needs_filters"},
+                                [self.entry_question(inventory)])
+        listings = cards.load_listings(self.conn, turn.agency_id, [r[1] for r in inventory])
+        fallback = cards.fallback_status(self.conn, turn.agency_id, turn.conversation_id)[0]
+        data = {"status": search.OK, "results": [
+            {"id": listing_id, "listing_code": code} for listing_id, code, _ in inventory
+        ]}
+        try:
+            plan = render.render_search(data, listings, self.language,
+                                        gazetteer=self.gazetteer, fallback=fallback, echo=False)
+        except render.GroundingError:
+            logger.error("Turn %s: inventory browse failed grounding", turn.id)
+            return self._result("search_properties", {"status": "render_failed"},
+                                notice="search_unavailable")
+        payloads = list(plan.payloads)
+        if plan.shown:
+            run_id = search.record_inventory_browse(
+                self.conn, turn.agency_id, turn.conversation_id, len(plan.shown))
+            payloads.append(customer_reply.shown_entry(
+                run_id, plan.shown, {item.code: item.price_pkr for item in listings}))
+        return self._result("search_properties", {"status": plan.kind}, payloads,
+                            plan.facts, plan.trusted_codes)
+
     # -- send_property_photos --
 
     def send_property_photos(self, args, context, item=None):
@@ -639,6 +705,8 @@ class CustomerBinding:
         match = TAP.fullmatch(reply_id or "")
         if match is None:
             return None
+        if reply_id == SHOW_ALL:
+            return [self.browse_inventory()]
         chosen = HANDOFF_TAP.fullmatch(reply_id)
         if chosen:
             return self._handoff_tap(*chosen.groups())

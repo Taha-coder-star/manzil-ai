@@ -12,6 +12,7 @@ from app.customer_intent import (
     fresh_command,
     greeting_kind,
     listing_lookup,
+    vague_detail_request,
 )
 
 
@@ -145,3 +146,22 @@ def test_a_listing_code_asked_for_by_itself_is_a_lookup(text, code):
 ])
 def test_anything_else_with_a_code_is_left_to_the_model(text):
     assert listing_lookup(text) is None
+
+
+@pytest.mark.parametrize("body", [
+    "Hello! Can I get more info on this?", "More info on this?", "Details please",
+    "What about this?", "Can you tell me more about this?",
+    "Assalam alaikum! Iss plot ki aur details bata dein", "Is property ki maloomat chahiye",
+])
+def test_vague_detail_request_matches_generic_inquiries(body):
+    assert vague_detail_request(body)
+
+
+@pytest.mark.parametrize("body", [
+    "More info on IMP-103", "More info on this DHA City plot",
+    "Can I get more info on Sector 13B?", "Is property ki price kya hai?",
+    "More details about parking", "More info on this? 125 yards, 40 lakh",
+    "More info and a visit", "Hello!",
+])
+def test_vague_detail_request_preserves_specific_inquiries(body):
+    assert not vague_detail_request(body)

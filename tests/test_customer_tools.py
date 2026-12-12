@@ -2,6 +2,7 @@
 repetition) and the grounding of customer payloads. No database, no model."""
 
 import string
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,7 @@ from app.turn_engine import (
     TEMPLATES,
     TEMPLATES_EN,
     Outcome,
+    TurnEngine,
     ground_customer,
     render_customer,
 )
@@ -50,7 +52,7 @@ def test_text_position(text, position):
     "photos:DH6-101", "visit:DH6-101", "similar:DH6-101", "listing:DH6-101",
     "clarify:location:0", "clarify:location:none", "clarify:purpose:sale",
     "clarify:purpose:rent", "nomatch:nearby", "nomatch:budget", "handoff:request",
-    "handoff:visit:DH6-101", "handoff:agent:all",
+    "handoff:visit:DH6-101", "handoff:agent:all", customer_tools.SHOW_ALL,
 ])
 def test_known_customer_taps(reply_id):
     assert customer_tools.TAP.fullmatch(reply_id)
@@ -221,3 +223,72 @@ def test_the_same_question_twice_in_one_reply_is_sent_once():
     out = render_customer(Outcome("done", "tap", payloads=(question, question, CARD)),
                           customer(asked=True))
     assert out == [question, CARD]
+
+
+@pytest.mark.parametrize(("language", "size", "expected"), [
+    (cards.ENGLISH, 0, ["handoff:request"]),
+    (cards.ENGLISH, 10, [customer_tools.SHOW_ALL, "handoff:request"]),
+    (cards.ENGLISH, 11, ["handoff:request"]),
+    (cards.ROMAN_URDU, 1, [customer_tools.SHOW_ALL, "handoff:request"]),
+])
+def test_entry_question_controls_browsing_and_uses_the_agencys_own_example(
+        language, size, expected):
+    binding = customer_tools.CustomerBinding(
+        None, SimpleNamespace(messages=()), None, None, (), language=language)
+    body = binding.entry_question([("id", "IMP-101", "Sector 13B")] * size)["interactive"]
+    assert [button["reply"]["id"] for button in body["action"]["buttons"]] == expected
+    assert ("Sector 13B" in body["body"]["text"]) is bool(size)
+
+
+def test_browse_uses_grounded_cards_and_tracks_every_listing_including_overflow(monkeypatch):
+    inventory = [(str(i), f"DH6-{i:03d}", "DHA Phase 6") for i in range(1, 11)]
+    listings = [
+        cards.Listing(code, "sale", "plot", 4_000_000, 125, "sq_yd", 125, None, None,
+                      None, place, None)
+        for _, code, place in inventory
+    ]
+    monkeypatch.setattr(customer_tools, "tenant_transaction", lambda *_: nullcontext())
+    monkeypatch.setattr(customer_tools.search, "public_inventory", lambda _: inventory)
+    recorded = []
+    monkeypatch.setattr(
+        customer_tools.search, "record_inventory_browse",
+        lambda conn, agency, conversation, count: recorded.append(count) or "run-id")
+    monkeypatch.setattr(cards, "load_listings", lambda conn, agency, codes: listings)
+    monkeypatch.setattr(cards, "fallback_status", lambda *_: (True, None))
+    turn = SimpleNamespace(id="turn", agency_id="agency", messages=(), conversation_id="chat")
+    binding = customer_tools.CustomerBinding(
+        SimpleNamespace(execute=lambda _: None), turn, None, None, (), language=cards.ENGLISH)
+    result, = binding.tap(customer_tools.SHOW_ALL, None)
+
+    assert recorded == [10]
+    *visible, shown = result.payloads
+    assert not grounding.check_payloads(visible, binding.facts, None)
+    assert shown["search_run_id"] == "run-id"
+    assert [row[2] for row in shown["items"]] == [code for _, code, _ in inventory]
+    assert len(visible[-1]["interactive"]["action"]["sections"][0]["rows"]) == 5
+
+
+
+@pytest.mark.parametrize("prior_card", [False, True])
+def test_generic_entry_only_shortcuts_when_no_listing_was_shown(monkeypatch, prior_card):
+    body = "Hello! Can I get more info on this?"
+    msg = SimpleNamespace(type="text", text=body, context_wamid=None)
+    turn = SimpleNamespace(id="turn", route="customer", agency_id="agency",
+                           conversation_id="chat", messages=(msg,))
+    inventory = [("id", "DH6-101", "DHA Phase 6")]
+    monkeypatch.setattr(customer_tools, "tenant_transaction", lambda *_: nullcontext())
+    monkeypatch.setattr(grounding, "place_mentions", lambda *_: ())
+    monkeypatch.setattr(customer_tools.search, "public_inventory", lambda _: inventory)
+    conn = SimpleNamespace(
+        execute=lambda *_, **__: SimpleNamespace(fetchone=lambda: (prior_card,)))
+    service = SimpleNamespace(binding=lambda *_: object(),
+                              cache=SimpleNamespace(get=lambda: object()))
+    engine = TurnEngine(None, None, None, requirements=service, entry_clarification=True)
+
+    result = engine._customer_shortcut(conn, turn, body)
+    if prior_card:
+        assert result is None
+    else:
+        assert len(result) == 1
+        assert "DHA Phase 6" in whatsapp.summary(result[0])
+        assert "Which property" in whatsapp.summary(result[0])

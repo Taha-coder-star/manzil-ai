@@ -38,6 +38,7 @@ class Settings:
     elevenlabs_api_key: str | None = field(default=None, repr=False)
     stt_fallback: str | None = None
     whatsapp_sender_source: str = "environment"
+    customer_entry_clarification_enabled: bool = False
 
 
 AI_PROVIDERS = ("stub", "gemini")
@@ -160,4 +161,7 @@ def load_settings():
         elevenlabs_api_key=_optional("ELEVENLABS_API_KEY"),
         stt_fallback=(_optional("STT_FALLBACK") or "").lower() or None,
         whatsapp_sender_source=(_optional("WHATSAPP_SENDER_SOURCE") or "environment").lower(),
+        customer_entry_clarification_enabled=(
+            (_optional("CUSTOMER_ENTRY_CLARIFICATION_ENABLED") or "").lower() == "true"
+        ),
     )

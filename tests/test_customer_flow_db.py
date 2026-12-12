@@ -704,3 +704,57 @@ def test_a_card_stating_an_unsupported_price_is_replaced_by_agent_confirm(st):
     out = turn_engine.ground_customer([card, shown], facts, st.cache.get(), "roman_urdu")
     assert [pl["interactive"]["body"]["text"] for pl in out] == [
         "Ye maloomat mere paas nahi — agent confirm kar denge."]  # and SHOWN dropped
+
+
+GENERIC_ENTRY = "Hello! Can I get more info on this?"
+
+
+@pytest.mark.parametrize("remaining", [5, 10, 11])
+def test_entry_clarification_and_browse_use_only_public_inventory(st, remaining):
+    st.engine.entry_clarification = True
+    codes = [row[0] for row in st.query(
+        "SELECT listing_code FROM v_public_listing ORDER BY listing_code")]
+    assert len(codes) >= remaining
+    st.query(
+        "UPDATE property SET status = 'on_hold' WHERE listing_code = ANY(%s) RETURNING id",
+        (codes[remaining:],))
+    reply, = turn(st, GENERIC_ENTRY)
+    assert st.requests == []
+    assert whatsapp.summary(reply).startswith("Happy to help! Which property")
+    assert "handoff:request" in button_ids(reply)
+    assert (customer_tools.SHOW_ALL in button_ids(reply)) is (remaining <= 10)
+    assert st.query("SELECT 1 FROM search_run") == []
+    st.script.clear()
+
+    # Recheck the cap if someone taps a previously issued button.
+    results = tap(st, customer_tools.SHOW_ALL)
+    assert st.requests == []
+    if remaining > 10:
+        assert button_ids(results[0]) == ["handoff:request"]
+        assert st.query("SELECT 1 FROM search_run") == []
+        return
+    assert latest_shown(st) == codes[:remaining]
+    assert st.query("SELECT requirement_version, total_matches FROM search_run") == [
+        (None, remaining)]
+    assert st.query("SELECT 1 FROM requirement_state") == []
+
+
+def test_entry_clarification_leaves_a_previously_shown_listing_detail_unchanged(st):
+    st.engine.entry_clarification = True
+    turn(st, "Show me DH6-101")
+    assert st.requests == []
+    st.script.clear()
+    result = turn(st, GENERIC_ENTRY, ("get_property", {"description": "DH6-101"}))
+    assert st.requests
+    assert all(customer_tools.SHOW_ALL not in button_ids(p) for p in result)
+
+
+
+def test_reply_to_entry_clarification_uses_normal_search(st):
+    st.engine.entry_clarification = True
+    turn(st, GENERIC_ENTRY)
+    assert st.requests == []
+    st.script.clear()
+    result = scenario_2(st)
+    assert st.requests and latest_shown(st)
+    assert "DH6-101" in sent_text(result)
