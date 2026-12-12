@@ -759,3 +759,29 @@ def test_reply_to_entry_clarification_uses_normal_search(st):
     result = scenario_2(st)
     assert st.requests and latest_shown(st)
     assert "DH6-101" in sent_text(result)
+
+
+
+@pytest.mark.parametrize("source_type", ["post", "ad"])
+def test_facebook_entry_uses_clarification_despite_older_listings(st, source_type):
+    st.engine.entry_clarification = True
+    scenario_2(st)
+    before_state = st.state()
+    before_shown = latest_shown(st)
+    before_requests = len(st.requests)
+    before_sent = len(st.client.sent)
+    codes = [row[0] for row in st.query(
+        "SELECT listing_code FROM v_public_listing ORDER BY listing_code")]
+    st.query("UPDATE property SET status='on_hold' WHERE listing_code=ANY(%s) RETURNING id",
+             (codes[5:],))
+    message = text(GENERIC_ENTRY, sender=CUSTOMER_B)
+    message["referral"] = {"source_type": source_type, "source_id": "synthetic-post",
+                           "body": "CAPTION_MARKER Sector 14A PKR 3 million"}
+    st.deliver(message)
+    st.drain()
+    [reply] = [payload for _, payload in st.client.sent[before_sent:]]
+    assert button_ids(reply) == [customer_tools.SHOW_ALL, "handoff:request"]
+    assert "CAPTION_MARKER" not in whatsapp.summary(reply)
+    assert len(st.requests) == before_requests
+    assert st.state() == before_state
+    assert latest_shown(st) == before_shown

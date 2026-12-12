@@ -220,8 +220,10 @@ def run():
         # exists but nothing calls it on a timer).
         cache = (gazetteer.GazetteerCache.from_database_url(settings.database_url)
                  if settings.ai_provider == "gemini" else None)
-        handlers = make_handlers(
-            settings, requirements=requirements.RequirementService(cache) if cache else None)
+        service = (requirements.RequirementService(
+            cache, fallback_areas=getattr(settings, "customer_fallback_areas", ()))
+            if cache else None)
+        handlers = make_handlers(settings, requirements=service)
         check_schema(settings.database_url, agency_ids[0] if agency_ids else UUID(int=0),
                      ai=settings.ai_provider == "gemini",
                      stt=getattr(settings, "stt_provider", "off") != "off")

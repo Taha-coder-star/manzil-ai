@@ -1406,7 +1406,8 @@ def check_schema(conn, agency_id):
 class RequirementService:
     """update_requirements and the clarification lifecycle over the database."""
 
-    def __init__(self, cache):
+    def __init__(self, cache, *, fallback_areas=()):
+        self.fallback_areas = fallback_areas
         self.cache = cache   # app.gazetteer.GazetteerCache (loaded at worker start)
 
     def binding(self, conn, turn, texts):
@@ -1433,7 +1434,8 @@ class RequirementService:
         if node is None:
             return None
         now = conn.execute("SELECT now()").fetchone()[0]
-        names = sorted(p.display_name for p in gz.places.values() if p.level == "area")
+        names = self.fallback_areas or sorted(
+            p.display_name for p in gz.places.values() if p.level == "area")
         ctx = Context(gz, id_map(gz), city, gz.places[node].display_name, marla, sources,
                       None, str(turn.id), call_id, now, areas=names)
         ctx.stamp = conn.execute("SELECT max(created_at) FROM message WHERE turn_id = %s",

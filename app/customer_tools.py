@@ -446,15 +446,26 @@ class CustomerBinding:
     def _which(self, name, ref, action):
         """One question listing the options; each row is the listing's own card tap."""
         words = TEXT[self.language]
-        rows = [(f"{action}:{i.code}", ref_text(i), None)
-                for i in ref.items[:whatsapp.LIST_ROWS_MAX]]
-        pairs = {i.position: i.code for i in ref.items if i.position}
-        facts = grounding.Facts(codes=frozenset(i.code for i in ref.items),
-                                positions=frozenset(pairs), position_codes=pairs)
+        rows, facts = self._listing_choice_rows(ref.items[:whatsapp.LIST_ROWS_MAX], action)
         payload = whatsapp.list_message(words["which"], words["choose"], [(None, rows)])
         return self._result(name, {"status": "ambiguous", "options": [
             {"position": i.position, "code": i.code} for i in ref.items]},
             [payload], facts, [i.code for i in ref.items])
+
+    def _listing_choice_rows(self, items, action):
+        codes = [item.code for item in items]
+        listings = cards.load_listings(self.conn, self.turn.agency_id, codes)
+        locations = {listing.code: listing.location for listing in listings}
+        rows = [
+            (f"{action}:{item.code}", ref_text(item),
+             (locations.get(item.code) or "")[:whatsapp.ROW_DESCRIPTION_MAX] or None)
+            for item in items
+        ]
+        pairs = {item.position: item.code for item in items if item.position}
+        facts = grounding.Facts(codes=frozenset(codes), positions=frozenset(pairs),
+                                position_codes=pairs).merge(
+            grounding.facts_for(listings, gazetteer=self.gazetteer))
+        return rows, facts
 
     def _listing_facts(self, item, extra_money=()):
         listings = cards.load_listings(self.conn, self.turn.agency_id, [item.code])
@@ -462,16 +473,20 @@ class CustomerBinding:
         return grounding.facts_for(listings, positions=positions, gazetteer=self.gazetteer,
                                    extra_money=extra_money)
 
-    def entry_question(self, inventory=()):
+    def entry_question(self, inventory=(), *, facebook=False):
         english = self.language == ENGLISH
         body = ("Happy to help! Which property are you asking about? Send the area/sector, "
                 "size or budget." if english else
                 "Zaroor! Aap kaunsi property dekh rahe hain? Area/sector, size ya budget bata dein.")
-        if inventory:
+        can_browse = 0 < len(inventory) <= search.PUBLIC_BROWSE_LIMIT
+        if facebook and can_browse:
+            body = ("How can we help with this Facebook post?" if english else
+                    "Is Facebook post ke baare mein aapko kya maloom karna hai?")
+        elif inventory:
             place = inventory[0][2]
             body += f' For example, "{place}".' if english else f' Jaise "{place}".'
         buttons = []
-        if 0 < len(inventory) <= search.PUBLIC_BROWSE_LIMIT:
+        if can_browse:
             buttons.append((SHOW_ALL, "Show all listings" if english else "Sab listings dekhein"))
         buttons.append((details.AGENT_BUTTON, details.TEXT[self.language]["agent"]))
         return whatsapp.reply_buttons(body, buttons)
@@ -497,6 +512,28 @@ class CustomerBinding:
             if shown:
                 return None
             return self.entry_question(search.public_inventory(self.conn))
+
+    def facebook_entry_clarification(self):
+        # The referral identifies this message's subject, not a saved search filter.
+        # Post mappings are a separate feature. Treat every current referral as unmapped.
+        turn = self.turn
+        with tenant_transaction(self.conn, turn.agency_id):
+            self.conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+            referral = self.conn.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM message m JOIN inbound_event e ON e.id = m.inbound_event_id
+                    WHERE m.turn_id = %s AND m.id = %s AND m.direction = 'inbound'
+                      AND e.payload #>> '{message,referral,source_type}' IN ('post', 'ad')
+                      AND NULLIF(btrim(e.payload #>> '{message,referral,source_id}'), '') IS NOT NULL
+                )
+                """,
+                (turn.id, turn.messages[-1].id),
+            ).fetchone()[0]
+            if referral:
+                return self.entry_question(search.public_inventory(self.conn), facebook=True)
+        return None
 
     def browse_inventory(self, service):
         turn = self.turn
@@ -670,12 +707,9 @@ class CustomerBinding:
     def _which_handoff(self, items, reason):
         """R-31: "Kaunsi property ke liye visit?" with every option and "Sab"."""
         words = TEXT[self.language]
-        rows = [(f"handoff:{reason}:{i.code}", ref_text(i), None)
-                for i in items[:whatsapp.LIST_ROWS_MAX - 1]]
+        rows, facts = self._listing_choice_rows(
+            items[:whatsapp.LIST_ROWS_MAX - 1], f"handoff:{reason}")
         rows.append((f"handoff:{reason}:all", words["all"], None))
-        pairs = {i.position: i.code for i in items if i.position}
-        facts = grounding.Facts(codes=frozenset(i.code for i in items),
-                                positions=frozenset(pairs), position_codes=pairs)
         question = words["which_visit"] if reason == "visit" else words["which"]
         payload = whatsapp.list_message(question, words["choose"], [(None, rows)])
         # One question per turn: asked again in a later round of the same turn (live

@@ -756,7 +756,10 @@ class TurnEngine:
             binding = self.requirements.binding(conn, turn, message_texts(turn))
             customer = self._customer_binding(conn, turn, binding, language)
             if customer is not None:
-                prompt = customer.entry_clarification()
+                prompt = (customer.facebook_entry_clarification()
+                          if len(turn.messages) == 1 else None)
+                if prompt is None:
+                    prompt = customer.entry_clarification()
                 if prompt is not None:
                     return [prompt]
         command = customer_intent.fresh_command(text)

@@ -2004,3 +2004,35 @@ baseline with a no-op audit event on the first browse if needed. No search
 filter or shared schema changes are required. Ruff and 222 focused local
 tests passed; 151 skipped. Rerun PostgreSQL CI on the follow-up commit.
 Deploy only to Siddiq's worker after owner approval and test on a team phone.
+
+2026-12-12 SIDDIQ PART A LIVE WORKER
+CI run 48959408078 passed revision 365f60f. Owner approved the Siddiq-only
+deployment. A guarded build over 72d17ad normalized LF and verified the
+baseline and patched files, then replaced only the Siddiq worker. The
+runtime reported revision 365f60f, one agency and the enabled entry flow.
+No schema migration was applied. Live WhatsApp checks remain pending. Test
+the exact entry text from a team phone with no previously shown listings.
+Test the browse and handoff buttons, then document the result. Keep the
+worker-specific Compose override in subsequent Siddiq worker recreations.
+
+2026-12-12 SIDDIQ LISTING CHOOSER SECTORS
+Both listing selection and handoff selection now show each public listing's
+location under its code, using the existing public card loader and grounding.
+The Facebook caption does not supply the location. Ruff and 65 focused tests
+passed locally; 80 PostgreSQL-dependent tests skipped. Run CI on the Siddiq
+branch before seeking approval for a worker-only deploy. No schema change.
+
+Siddiq fallback coverage wording is configurable per worker. Set
+CUSTOMER_FALLBACK_AREAS=Bahria Town Karachi,Clifton,DHA City Karachi,DHA Defence
+on the next approved Siddiq rollout. Shared gazetteer and search stay separate.
+
+SIDDIQ FACEBOOK REFERRAL MENU
+The customer shortcut now uses the inbound post/ad referral on a single generic
+detail request to show the clarification and listing browse action even when
+cards were shown earlier. It uses no caption facts and changes no requirements.
+Mapping and reel verification remain separate. 289 focused tests passed, 64
+PostgreSQL tests skipped locally. Run CI and deploy only with owner approval.
+
+The Siddiq referral menu uses a short Facebook-specific prompt when the
+public inventory can be browsed. Testing a live older chat still exercises
+365f60f until the follow-up passes CI and is deployed.

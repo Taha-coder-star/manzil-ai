@@ -271,9 +271,10 @@ def test_browse_uses_grounded_cards_and_tracks_every_listing_including_overflow(
 
 
 @pytest.mark.parametrize("prior_card", [False, True])
-def test_generic_entry_only_shortcuts_when_no_listing_was_shown(monkeypatch, prior_card):
+@pytest.mark.parametrize("referral", [False, True])
+def test_generic_entry_shortcuts_for_fresh_chat_or_referral(monkeypatch, prior_card, referral):
     body = "Hello! Can I get more info on this?"
-    msg = SimpleNamespace(type="text", text=body, context_wamid=None)
+    msg = SimpleNamespace(id="message", type="text", text=body, context_wamid=None)
     turn = SimpleNamespace(id="turn", route="customer", agency_id="agency",
                            conversation_id="chat", messages=(msg,))
     inventory = [("id", "DH6-101", "DHA Phase 6")]
@@ -281,15 +282,42 @@ def test_generic_entry_only_shortcuts_when_no_listing_was_shown(monkeypatch, pri
     monkeypatch.setattr(grounding, "place_mentions", lambda *_: ())
     monkeypatch.setattr(customer_tools.search, "public_inventory", lambda _: inventory)
     conn = SimpleNamespace(
-        execute=lambda *_, **__: SimpleNamespace(fetchone=lambda: (prior_card,)))
+        execute=lambda statement, *_: SimpleNamespace(
+            fetchone=lambda: (referral if "FROM message m" in statement else prior_card,)))
     service = SimpleNamespace(binding=lambda *_: object(),
                               cache=SimpleNamespace(get=lambda: object()))
     engine = TurnEngine(None, None, None, requirements=service, entry_clarification=True)
 
     result = engine._customer_shortcut(conn, turn, body)
-    if prior_card:
+    if prior_card and not referral:
         assert result is None
     else:
         assert len(result) == 1
-        assert "DHA Phase 6" in whatsapp.summary(result[0])
-        assert "Which property" in whatsapp.summary(result[0])
+        body = whatsapp.summary(result[0])
+        buttons = result[0]["interactive"]["action"]["buttons"]
+        assert [x["reply"]["id"] for x in buttons] == [
+            customer_tools.SHOW_ALL, "handoff:request"]
+        if referral:
+            assert body == "How can we help with this Facebook post?"
+        else:
+            assert "DHA Phase 6" in body
+            assert "Which property" in body
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+def test_siddiq_listing_choices_show_public_sector_in_each_row(monkeypatch, handoff):
+    items = (references.Item(1, "id1", "IMP-104"), references.Item(2, "id2", "IMP-105"))
+    listing = cards.Listing("IMP-104", "sale", "plot", 2_900_000, 125, "sq_yd", 125,
+                            None, None, None, "DHA City Karachi Sector 14D", None)
+    monkeypatch.setattr(cards, "load_listings", lambda *_: [listing])
+    turn = SimpleNamespace(agency_id="agency", messages=())
+    binding = customer_tools.CustomerBinding(None, turn, None, None, (), language=cards.ENGLISH)
+    result = (binding._which_handoff(items, "agent") if handoff else
+              binding._which("get_property", references.Ref(references.AMBIGUOUS, items), "listing"))
+    rows = result.payloads[0]["interactive"]["action"]["sections"][0]["rows"]
+    assert rows[0]["title"] == "#1 · IMP-104"
+    assert rows[0]["description"] == "DHA City Karachi Sector 14D"
+    assert "description" not in rows[1]
+    if handoff:
+        assert rows[-1]["title"] == "All of them"
+    assert not grounding.check_payloads(result.payloads, binding.facts)
