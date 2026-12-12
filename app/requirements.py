@@ -1527,6 +1527,19 @@ class RequirementService:
             "SELECT version, slots FROM requirement_state WHERE conversation_id = %s "
             "FOR UPDATE", (turn.conversation_id,)).fetchone()
 
+    def inventory_browse_version(self, conn, turn):
+        """Get a search audit version without setting or clearing any filters."""
+        with tenant_transaction(conn, turn.agency_id):
+            _set_timeout(conn)
+            version, slots = self._lock_state(conn, turn)
+            if version:
+                return version
+            self._write(conn, turn, version, slots, [{
+                "slot": "location", "op": "clear", "status": "noop",
+                "raw_span": "(show all listings)", "detail": "public_inventory_browse",
+            }], [], None)
+            return version + 1
+
     def _pending(self, conn, turn, lock=True):
         row = conn.execute(
             "SELECT id, slot, candidates, created_at, expires_at, unanswered_turns "

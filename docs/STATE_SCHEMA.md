@@ -157,8 +157,7 @@ id, agency_id, conversation_id, requirement_version, filters JSONB object, relax
 total_matches (>= 0), created_at.
 
 - `(agency_id, conversation_id, requirement_version) -> requirement_patch_log(agency_id, conversation_id, version)`:
-  a filtered search names a version in its own conversation. An explicit inventory browse
-  stores a NULL version and `public_inventory: true` without changing requirements.
+  a search always names a version that exists for its own conversation.
 - filters must describe customer-visible criteria only (search reads v_public_listing).
 - "Latest search only, positions valid 24 h" (10.1) is a query on `created_at`
   (index `(agency_id, conversation_id, created_at DESC)`).

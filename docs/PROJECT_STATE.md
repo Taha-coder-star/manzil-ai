@@ -1995,3 +1995,12 @@ Task 10.3 (2026-10-16): benchmark run #1 runners on feature/task-10-3-benchmark 
 Task 10.3 review round (2026-10-16): Demo Scope section 6 coverage added as bench/scope_conversations.json (sha256 a70137768077...; 20 follow-up turns, Scenario 3a + 10 photo requests; SC-18 unresolved; R16 sets unchanged) with app.benchmark.check_scope; runner set `scope` with a media fixture; six runner defects fixed (docs/BENCH_LIVE.md section 8). Diagnoses (product unchanged): CT-09 grounding false positive on "North Nazimabad"; clarify items need search_properties for a question (owner decision); CT-27 gold order vs R17 ranking; CT-30 blocked by 11.x; photo replies prefixed with customer_default (new product defect). Gitleaks v8.24.2 clean; the 4 test warnings are one starlette deprecation. Still not committed; no provider run. Resume: owner decisions in docs/BENCH_LIVE.md section 12, then the live runs.
 
 Task 10.3 round 3 (2026-10-16): the four runner findings fixed (end-to-end reply checks, staff denominators from the specification, saved run coverage, photo repeats within a reply); see docs/BENCH_LIVE.md sections 1 and 8. Still uncommitted, no provider run; resume as before (owner decisions in section 12).
+
+2026-12-12 SIDDIQ PART A CI AND DATABASE SCOPE
+GitHub Actions run 48957910105 passed for the first Siddiq-only commit.
+The follow-up removes the unapplied migration 028 from the client branch.
+Show all listings uses the existing search audit version, creating an empty
+baseline with a no-op audit event on the first browse if needed. No search
+filter or shared schema changes are required. Ruff and 222 focused local
+tests passed; 151 skipped. Rerun PostgreSQL CI on the follow-up commit.
+Deploy only to Siddiq's worker after owner approval and test on a team phone.

@@ -252,15 +252,16 @@ def test_browse_uses_grounded_cards_and_tracks_every_listing_including_overflow(
     recorded = []
     monkeypatch.setattr(
         customer_tools.search, "record_inventory_browse",
-        lambda conn, agency, conversation, count: recorded.append(count) or "run-id")
+        lambda conn, agency, conversation, version, count: recorded.append((version, count)) or "run-id")
     monkeypatch.setattr(cards, "load_listings", lambda conn, agency, codes: listings)
     monkeypatch.setattr(cards, "fallback_status", lambda *_: (True, None))
     turn = SimpleNamespace(id="turn", agency_id="agency", messages=(), conversation_id="chat")
     binding = customer_tools.CustomerBinding(
         SimpleNamespace(execute=lambda _: None), turn, None, None, (), language=cards.ENGLISH)
-    result, = binding.tap(customer_tools.SHOW_ALL, None)
+    service = SimpleNamespace(inventory_browse_version=lambda *_: 1)
+    result, = binding.tap(customer_tools.SHOW_ALL, service)
 
-    assert recorded == [10]
+    assert recorded == [(1, 10)]
     *visible, shown = result.payloads
     assert not grounding.check_payloads(visible, binding.facts, None)
     assert shown["search_run_id"] == "run-id"

@@ -498,7 +498,7 @@ class CustomerBinding:
                 return None
             return self.entry_question(search.public_inventory(self.conn))
 
-    def browse_inventory(self):
+    def browse_inventory(self, service):
         turn = self.turn
         with tenant_transaction(self.conn, turn.agency_id):
             self.conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
@@ -520,8 +520,9 @@ class CustomerBinding:
                                 notice="search_unavailable")
         payloads = list(plan.payloads)
         if plan.shown:
+            version = service.inventory_browse_version(self.conn, turn)
             run_id = search.record_inventory_browse(
-                self.conn, turn.agency_id, turn.conversation_id, len(plan.shown))
+                self.conn, turn.agency_id, turn.conversation_id, version, len(plan.shown))
             payloads.append(customer_reply.shown_entry(
                 run_id, plan.shown, {item.code: item.price_pkr for item in listings}))
         return self._result("search_properties", {"status": plan.kind}, payloads,
@@ -706,7 +707,7 @@ class CustomerBinding:
         if match is None:
             return None
         if reply_id == SHOW_ALL:
-            return [self.browse_inventory()]
+            return [self.browse_inventory(service)]
         chosen = HANDOFF_TAP.fullmatch(reply_id)
         if chosen:
             return self._handoff_tap(*chosen.groups())

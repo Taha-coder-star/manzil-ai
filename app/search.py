@@ -670,17 +670,17 @@ def public_inventory(conn):
     ).fetchall()
 
 
-def record_inventory_browse(conn, agency_id, conversation_id, count):
+def record_inventory_browse(conn, agency_id, conversation_id, version, count):
     with tenant_transaction(conn, agency_id):
         _set_timeout(conn)
         return conn.execute(
             """
             INSERT INTO search_run (agency_id, conversation_id, requirement_version,
                                     filters, total_matches)
-            VALUES (current_agency_id(), %s, NULL, '{"public_inventory":true}', %s)
+            VALUES (current_agency_id(), %s, %s, '{"public_inventory":true}', %s)
             RETURNING id
             """,
-            (conversation_id, count),
+            (conversation_id, version, count),
         ).fetchone()[0]
 
 

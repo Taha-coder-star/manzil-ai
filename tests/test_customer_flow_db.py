@@ -735,8 +735,9 @@ def test_entry_clarification_and_browse_use_only_public_inventory(st, remaining)
         return
     assert latest_shown(st) == codes[:remaining]
     assert st.query("SELECT requirement_version, total_matches FROM search_run") == [
-        (None, remaining)]
-    assert st.query("SELECT 1 FROM requirement_state") == []
+        (1, remaining)]
+    assert st.query("SELECT slots FROM requirement_state") == [({},)]
+    assert st.query("SELECT ops -> 0 ->> 'status' FROM requirement_patch_log") == [("noop",)]
 
 
 def test_entry_clarification_leaves_a_previously_shown_listing_detail_unchanged(st):

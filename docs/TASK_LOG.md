@@ -1723,3 +1723,12 @@ manual snapshots deleted/absent, latestverifiedpre019backup available. EIP98.85.
 kept by owner choice; EBS20GiB retained. RDSauto-restartNov16 18:59:21UTC /
 23:59:21PKT. No DB/volume/automated-backup deletion or termination. Handoff updated;
 no remaining cleanup in authorized scope. Storage/IP charges remain, no automation set.
+
+2026-12-12 SIDDIQ PART A CI AND DATABASE SCOPE
+GitHub Actions run 48957910105 passed for the first Siddiq-only commit.
+The follow-up removes the unapplied migration 028 from the client branch.
+Show all listings uses the existing search audit version, creating an empty
+baseline with a no-op audit event on the first browse if needed. No search
+filter or shared schema changes are required. Ruff and 222 focused local
+tests passed; 151 skipped. Rerun PostgreSQL CI on the follow-up commit.
+Deploy only to Siddiq's worker after owner approval and test on a team phone.
